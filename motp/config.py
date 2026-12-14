@@ -3,8 +3,9 @@ from pathlib import Path
 
 
 def env(key, default=""):
-    v = os.environ.get(key)
-    return default if v is None or v == "" else v
+    # Secret'a yapistirirken gelen bosluk / satir sonu HTTP basligini bozuyor, temizle.
+    v = (os.environ.get(key) or "").strip()
+    return v or default
 
 
 ROOT = Path(__file__).resolve().parent.parent
