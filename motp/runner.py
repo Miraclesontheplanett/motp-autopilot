@@ -72,4 +72,4 @@ def _fail(name, e, results):
 def tick(force=None):
     db.init()
     results = {}
-    mode =
+    mode = "DRY_RUN" if config.DRY_RUN else "LIVE"
