@@ -135,6 +135,8 @@ def main(argv):
 
 with db.connect() as c:
     rows = c.execute(
-        "SELECT id, kind, scheduled_utc, status FROM posts WHERE status='scheduled' ORDER BY scheduled_utc"
+        "SELECT id, kind, scheduled_utc, attempts, error FROM posts WHERE status='scheduled' ORDER BY scheduled_utc"
     ).fetchall()
-print(f"queued: {len(rows)} -> " + ", ".join(f"#{r['id']} {r['kind']}@{r['scheduled_utc']}" for r in rows))
+print(f"queued: {len(rows)} -> " + ", ".join(
+    f"#{r['id']} {r['kind']}@{r['scheduled_utc']} (try={r['attempts']}, err={r['error']})" for r in rows
+))
