@@ -132,3 +132,9 @@ def main(argv):
         print("URGENT (no notification channel):", len(notify.URGENT_UNDELIVERED))
         code = 1
     return code
+
+with db.connect() as c:
+    rows = c.execute(
+        "SELECT id, kind, scheduled_utc, status FROM posts WHERE status='scheduled' ORDER BY scheduled_utc"
+    ).fetchall()
+print(f"queued: {len(rows)} -> " + ", ".join(f"#{r['id']} {r['kind']}@{r['scheduled_utc']}" for r in rows))
