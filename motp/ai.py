@@ -2,6 +2,7 @@
 import base64
 import json
 import logging
+import random
 import re
 import sys
 import time
@@ -13,7 +14,16 @@ from . import config, db
 log = logging.getLogger("ai")
 
 
-GEMINI_FALLBACKS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+# Google'in 404 mesajinda onerdigi model basa alindi.
+GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-3.8-flash"]
+
+# Yogunlukta (429/5xx) her model icin bekleme sureleri (saniye).
+BACKOFF = [15, 30, 60, 90]
+# Tum modeller yogunsa bu surec icinde bu kadar saniye AI'yi tekrar deneme.
+COOLDOWN = 600
+
+_dead_models = set()   # 404 veren modeller, bu calismada bir daha denenmez
+_down_until = 0.0      # devre kesici: bu zamana kadar AI cagrilmaz
 
 
 class AIUnavailable(Exception):
@@ -45,12 +55,33 @@ def _extract_json(text):
         raise
 
 
+def _wait(attempt, retry_after=None):
+    base = BACKOFF[min(attempt, len(BACKOFF) - 1)]
+    if retry_after:
+        try:
+            base = max(base, min(float(retry_after), 120))
+        except ValueError:
+            pass
+    time.sleep(base + random.uniform(0, 5))
+
+
 def complete_json(system, user, images=None):
     """images: [(mime, bytes), ...]"""
+    global _down_until
+    if time.time() < _down_until:
+        _say("AI marked unavailable for now (cooldown), skipping call")
+        raise AIUnavailable("ai cooldown")
     _budget()
-    if config.AI_PROVIDER == "anthropic":
-        return _anthropic(system, user, images or [])
-    return _gemini(system, user, images or [])
+    try:
+        if config.AI_PROVIDER == "anthropic":
+            return _anthropic(system, user, images or [])
+        return _gemini(system, user, images or [])
+    except AIUnavailable as e:
+        # Yogunluk/kota kaynakli bir basarisizliktan sonra ayni calismada
+        # tekrar tekrar beklememek icin kisa sure AI'yi kapat.
+        if "quota/unavailable" in str(e) or "anthropic unavailable" in str(e):
+            _down_until = time.time() + COOLDOWN
+        raise
 
 
 def _gemini(system, user, images):
@@ -64,22 +95,24 @@ def _gemini(system, user, images):
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
     # Google eski modelleri kapatabiliyor: model bulunamazsa siradaki denenir.
-    models = list(dict.fromkeys([config.GEMINI_MODEL] + GEMINI_FALLBACKS))
+    models = [m for m in dict.fromkeys([config.GEMINI_MODEL] + GEMINI_FALLBACKS)
+              if m and m not in _dead_models]
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        for attempt in range(3):
+        for attempt in range(len(BACKOFF)):
             try:
-                r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=90)
+                r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=120)
             except httpx.HTTPError as e:
-                _say(f"network error {type(e).__name__}")
-                time.sleep(5 * (attempt + 1))
+                _say(f"network error {type(e).__name__} model={model}")
+                _wait(attempt)
                 continue
             if r.status_code == 429 or r.status_code >= 500:
-                _say(f"gemini HTTP {r.status_code} model={model}: {r.text[:300]}")
-                time.sleep(10 * (attempt + 1))
+                _say(f"gemini HTTP {r.status_code} model={model} attempt={attempt + 1}: {r.text[:200]}")
+                _wait(attempt, r.headers.get("retry-after"))
                 continue
             if r.status_code == 404:
                 _say(f"model not found: {model}: {r.text[:200]}")
+                _dead_models.add(model)
                 break
             if r.status_code >= 400:
                 _say(f"gemini HTTP {r.status_code} model={model}: {r.text[:300]}")
@@ -105,16 +138,16 @@ def _anthropic(system, user, images):
     body = {"model": config.ANTHROPIC_MODEL, "max_tokens": 4000, "system": system,
             "messages": [{"role": "user", "content": content}]}
     hdr = {"x-api-key": config.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"}
-    for attempt in range(3):
+    for attempt in range(len(BACKOFF)):
         try:
-            r = httpx.post("https://api.anthropic.com/v1/messages", json=body, headers=hdr, timeout=90)
+            r = httpx.post("https://api.anthropic.com/v1/messages", json=body, headers=hdr, timeout=120)
         except httpx.HTTPError as e:
             _say(f"network error {type(e).__name__}")
-            time.sleep(5 * (attempt + 1))
+            _wait(attempt)
             continue
         if r.status_code == 429 or r.status_code >= 500:
-            _say(f"anthropic HTTP {r.status_code}: {r.text[:200]}")
-            time.sleep(10 * (attempt + 1))
+            _say(f"anthropic HTTP {r.status_code} attempt={attempt + 1}: {r.text[:200]}")
+            _wait(attempt, r.headers.get("retry-after"))
             continue
         if r.status_code >= 400:
             _say(f"anthropic HTTP {r.status_code}: {r.text[:300]}")

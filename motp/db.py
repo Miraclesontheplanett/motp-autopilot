@@ -1,4 +1,5 @@
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -44,6 +45,8 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at TEXT, action TEXT, detail TEXT);
 """
 
+_local = threading.local()
+
 
 def now():
     return datetime.now(timezone.utc)
@@ -65,12 +68,30 @@ def init():
 
 @contextmanager
 def connect():
+    """Ayni surec icinde ic ice cagrilarda AYNI baglantiyi kullanir.
+
+    Eskiden ic ice acilan ikinci baglanti, dis baglantinin yazdigi (henuz
+    kaydedilmemis) satirlar yuzunden kilitleniyor ve 30 sn sonra
+    'database is locked' hatasi veriyordu. Kayit en distaki cikista yapilir.
+    """
+    outer = getattr(_local, "conn", None)
+    if outer is not None:
+        yield outer
+        return
     c = sqlite3.connect(config.DB_PATH, timeout=30)
     c.row_factory = sqlite3.Row
+    _local.conn = c
     try:
         yield c
         c.commit()
+    except BaseException:
+        try:
+            c.rollback()
+        except sqlite3.Error:
+            pass
+        raise
     finally:
+        _local.conn = None
         c.close()
 
 
