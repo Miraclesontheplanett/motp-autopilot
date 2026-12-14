@@ -19,7 +19,9 @@ def parse_ts(s):
 
 
 def import_following():
-    """data/following.html (veya .json) bulunursa kaynak listesine yükler."""
+    """data/following.html (veya .json) bulunursa kaynak listesine yükler ve listeyi eşitler:
+    yeni listede olmayan kaynaklar 'unfollowed' diye engellenir (şikayet engelleri korunur).
+    data/remove.txt varsa içindeki hesaplar (satır başına bir tane) 'manual' diye engellenir."""
     n = 0
     for name in ("following.html", "following.json"):
         p = config.DATA_DIR / name
@@ -33,13 +35,44 @@ def import_following():
             names = [e["string_list_data"][0].get("value") for e in items]
         else:
             names = re.findall(r'instagram\.com/_u/([A-Za-z0-9._]+)"', raw)
+        handles = list(dict.fromkeys(x.strip().lower() for x in names if x))
+        removed = 0
         with db.connect() as c:
-            for h in dict.fromkeys(x.strip().lower() for x in names if x):
+            for h in handles:
                 cur = c.execute("INSERT OR IGNORE INTO sources(handle) VALUES(?)", (h,))
                 n += cur.rowcount
+                c.execute("UPDATE sources SET blocked=0, block_reason=NULL WHERE handle=? AND block_reason='unfollowed'", (h,))
+            if len(handles) >= 20:  # liste bozuk/boşsa herkesi engellemeyelim
+                keep = set(handles)
+                for r in c.execute("SELECT handle FROM sources WHERE blocked=0").fetchall():
+                    if r["handle"] not in keep:
+                        c.execute("UPDATE sources SET blocked=1, block_reason='unfollowed' WHERE handle=?", (r["handle"],))
+                        removed += 1
         p.rename(p.with_name(p.stem + ".imported" + p.suffix))
-        db.audit("import_following", f"{n} sources")
+        db.audit("import_following", f"{n} new, {removed} unfollowed, {len(handles)} in list")
+    apply_removals()
     return n
+
+
+def apply_removals():
+    """data/remove.txt: elle çıkarılacak hesaplar. Engellenenlerin planlı gönderileri iptal edilir."""
+    p = config.DATA_DIR / "remove.txt"
+    k = 0
+    if p.exists():
+        names = [x.strip().lstrip("@").lower() for x in p.read_text(encoding="utf-8").splitlines()]
+        with db.connect() as c:
+            for h in [x for x in names if x and not x.startswith("#")]:
+                c.execute("INSERT OR IGNORE INTO sources(handle) VALUES(?)", (h,))
+                c.execute("UPDATE sources SET blocked=1, block_reason='manual' WHERE handle=?", (h,))
+                k += 1
+        p.rename(p.with_name("remove.applied.txt"))
+        db.audit("remove_sources", f"{k} handles")
+    with db.connect() as c:
+        cur = c.execute("UPDATE posts SET status='cancelled' WHERE status='scheduled' AND candidate_id IN "
+                        "(SELECT cd.id FROM candidates cd JOIN sources s ON s.handle=cd.source_handle WHERE s.blocked=1)")
+        if cur.rowcount:
+            db.audit("cancel_blocked_posts", str(cur.rowcount))
+    return k
 
 
 def _eng(m):
