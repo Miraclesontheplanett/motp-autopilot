@@ -69,6 +69,17 @@ def _fail(name, e, results):
         notify.alert(f"'{name}' ardisik {n} kez hata verdi ({type(e).__name__}). Actions gunlugune bakin.", urgent=True)
 
 
+def print_queue():
+    """Kuyruktaki gonderileri gunluge yazar (sadece sayilar/zamanlar, icerik yok)."""
+    with db.connect() as c:
+        rows = c.execute(
+            "SELECT id, kind, scheduled_utc, attempts, error FROM posts WHERE status='scheduled' ORDER BY scheduled_utc"
+        ).fetchall()
+    print(f"queued: {len(rows)} -> " + ", ".join(
+        f"#{r['id']} {r['kind']}@{r['scheduled_utc']} (try={r['attempts']}, err={r['error']})" for r in rows
+    ))
+
+
 def tick(force=None):
     db.init()
     results = {}
@@ -116,6 +127,7 @@ def tick(force=None):
         done("report")
     for k, v in results.items():
         print(f"{k}: {v}")
+    print_queue()
     return results
 
 
@@ -132,11 +144,3 @@ def main(argv):
         print("URGENT (no notification channel):", len(notify.URGENT_UNDELIVERED))
         code = 1
     return code
-
-with db.connect() as c:
-    rows = c.execute(
-        "SELECT id, kind, scheduled_utc, attempts, error FROM posts WHERE status='scheduled' ORDER BY scheduled_utc"
-    ).fetchall()
-print(f"queued: {len(rows)} -> " + ", ".join(
-    f"#{r['id']} {r['kind']}@{r['scheduled_utc']} (try={r['attempts']}, err={r['error']})" for r in rows
-))

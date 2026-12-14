@@ -72,6 +72,12 @@ def apply_removals():
                         "(SELECT cd.id FROM candidates cd JOIN sources s ON s.handle=cd.source_handle WHERE s.blocked=1)")
         if cur.rowcount:
             db.audit("cancel_blocked_posts", str(cur.rowcount))
+        c.execute("UPDATE candidates SET status='rejected', reject_reason='source blocked' "
+                  "WHERE status IN ('new','shortlisted','selected','review','scheduled') "
+                  "AND source_handle IN (SELECT handle FROM sources WHERE blocked=1)")
+        act = c.execute("SELECT COUNT(*) FROM sources WHERE blocked=0").fetchone()[0]
+        blk = c.execute("SELECT COUNT(*) FROM sources WHERE blocked=1").fetchone()[0]
+    print(f"sources: active={act} blocked={blk} removed_now={k}")
     return k
 
 

@@ -83,7 +83,7 @@ def queue_size(kind=None):
 def _best_candidate(c, day_str, taken_originals):
     rows = c.execute(
         "SELECT cd.*, a.score AS ai_score FROM candidates cd JOIN ai_scores a ON a.candidate_id=cd.id "
-        "WHERE cd.status='selected' AND cd.id NOT IN "
+        "WHERE cd.status='selected' AND cd.source_handle NOT IN (SELECT handle FROM sources WHERE blocked=1) AND cd.id NOT IN "
         " (SELECT candidate_id FROM posts WHERE status IN ('scheduled','publishing','posted','dry')) "
         "ORDER BY a.score DESC, cd.ratio DESC").fetchall()
     for r in rows:

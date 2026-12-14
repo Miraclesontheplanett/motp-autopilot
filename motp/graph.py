@@ -116,6 +116,38 @@ def create_container(kind, video_url, caption=""):
     return write("POST", f"{config.IG_USER_ID}/media", **p)["id"]
 
 
+def create_container_resumable(kind, caption=""):
+    """Dosyayi biz yukleyecegiz (Meta bir URL'den cekmeyecek). (container_id, upload_uri) dondurur."""
+    p = {"media_type": "REELS" if kind == "REELS" else "STORIES", "upload_type": "resumable"}
+    if kind == "REELS":
+        p["caption"] = caption
+        p["share_to_feed"] = "true"
+    j = write("POST", f"{config.IG_USER_ID}/media", **p)
+    return j["id"], j.get("uri")
+
+
+def upload_resumable(cid, uri, path):
+    """Videoyu rupload.facebook.com'a gonderir."""
+    import os
+    size = os.path.getsize(path)
+    url = uri or f"https://rupload.facebook.com/ig-api-upload/{config.GRAPH.rsplit('/', 1)[-1]}/{cid}"
+    headers = {"Authorization": f"OAuth {config.TOKEN}", "offset": "0", "file_size": str(size),
+               "Content-Type": "application/octet-stream"}
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        r = httpx.post(url, headers=headers, content=data, timeout=600)
+    except httpx.HTTPError as e:
+        raise GraphError(f"upload network: {type(e).__name__}")
+    try:
+        j = r.json()
+    except ValueError:
+        j = {}
+    if r.status_code >= 400 or not j.get("success", False):
+        raise GraphError(f"upload failed HTTP {r.status_code}: {str(j)[:200]}", status=r.status_code)
+    return True
+
+
 def wait_container(cid, timeout=420):
     end = time.time() + timeout
     while time.time() < end:

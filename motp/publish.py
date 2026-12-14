@@ -2,7 +2,7 @@
 import logging
 from datetime import timedelta
 
-from . import config, db, graph, notify
+from . import config, db, graph, media, notify
 
 log = logging.getLogger("publish")
 MAX_LATE_HOURS = 6
@@ -15,6 +15,45 @@ def _resolve_url(cand):
     if config.DRY_RUN:
         return cand["media_url"] or "dry-run"
     return graph.fresh_media_url(cand["source_handle"], cand["media_id"])
+
+
+def _post_video(kind, url, caption):
+    """Videoyu indir -> guvenli MP4'e cevir -> Meta'ya dogrudan yukle (resumable).
+    Olmazsa public GitHub Release adresiyle video_url yontemine don.
+    Donus: (creation_id, asset_id_or_None)"""
+    work = media.workdir()
+    asset = None
+    try:
+        raw = media.download(url, work)
+        prepared = media.transcode(raw, kind)
+        try:
+            cid, uri = graph.create_container_resumable(kind, caption)
+            graph.upload_resumable(cid, uri, prepared)
+            graph.wait_container(cid)
+            return cid, None
+        except graph.GraphError as e:
+            if e.is_auth:
+                raise
+            log.warning("resumable failed (%s), trying hosted url", str(e)[:120])
+            print(f"PUBLISH resumable failed: {str(e)[:200]}")
+        from . import original
+        tag = f"post-{db.now().strftime('%Y%m%d%H%M%S')}"
+        hosted, asset = original.upload_asset(prepared, tag)
+        cid = graph.create_container(kind, hosted, caption)
+        graph.wait_container(cid)
+        return cid, asset
+    except graph.GraphError:
+        if asset:
+            from . import original
+            original.delete_asset(asset)
+        raise
+    except Exception as e:  # indirme/ffmpeg/hosting hatalari
+        if asset:
+            from . import original
+            original.delete_asset(asset)
+        raise graph.GraphError(f"media pipeline: {type(e).__name__}: {str(e)[:150]}")
+    finally:
+        media.cleanup(work)
 
 
 def tick():
@@ -47,9 +86,16 @@ def tick():
                 db.audit("dry_publish", f"{p['kind']} post={p['id']}")
                 done += 1
                 continue
-            cid = graph.create_container(p["kind"], url, p["caption"] or "")
-            graph.wait_container(cid)
+            if p["ckind"] == "ORIGINAL":
+                cid = graph.create_container(p["kind"], url, p["caption"] or "")
+                graph.wait_container(cid)
+                tmp_asset = None
+            else:
+                cid, tmp_asset = _post_video(p["kind"], url, p["caption"] or "")
             mid = graph.publish(cid)
+            if tmp_asset:
+                from . import original
+                original.delete_asset(tmp_asset)
             with db.connect() as c:
                 c.execute("UPDATE posts SET status='posted', ig_media_id=?, creation_id=?, posted_at=?, error=NULL WHERE id=?",
                           (mid, cid, db.iso(), p["id"]))
