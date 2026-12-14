@@ -13,12 +13,11 @@ from . import config, db
 
 log = logging.getLogger("ai")
 
-
 # Google'in 404 mesajinda onerdigi model basa alindi.
 GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-3.8-flash"]
 
-# Yogunlukta (429/5xx) her model icin bekleme sureleri (saniye).
-BACKOFF = [15, 30, 60, 90]
+# Yogunlukta (429/5xx) bekleme sureleri (saniye).
+BACKOFF = [10, 20, 40]
 # Tum modeller yogunsa bu surec icinde bu kadar saniye AI'yi tekrar deneme.
 COOLDOWN = 600
 
@@ -43,15 +42,47 @@ def _budget():
     db.kv_set(key, n + 1)
 
 
+def _repair_truncated_json(raw):
+    """Kapanisi kesilmis JSON dizi/nesnesini son tam kayda kadar kurtarmayi dener."""
+    s = raw.strip()
+    s = re.sub(r"^```(?:json)?|```$", "", s, flags=re.M).strip()
+    start = min([i for i in (s.find("["), s.find("{")) if i != -1], default=-1)
+    if start == -1:
+        return None
+    s = s[start:]
+    # Sondan geriye dogru gecerli bir kapanis bulmaya calis
+    for end in range(len(s), 1, -1):
+        chunk = s[:end].rstrip().rstrip(",")
+        if not chunk:
+            continue
+        opens_b = chunk.count("[") - chunk.count("]")
+        opens_c = chunk.count("{") - chunk.count("}")
+        if opens_b < 0 or opens_c < 0:
+            continue
+        candidate = chunk + ("}" * opens_c) + ("]" * opens_b)
+        try:
+            return json.loads(candidate)
+        except ValueError:
+            continue
+    return None
+
+
 def _extract_json(text):
-    text = text.strip()
-    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?|```$", "", cleaned, flags=re.M).strip()
     try:
-        return json.loads(text)
+        return json.loads(cleaned)
     except ValueError:
-        m = re.search(r"(\[.*\]|\{.*\})", text, re.S)
+        m = re.search(r"(\[.*\]|\{.*\})", cleaned, re.S)
         if m:
-            return json.loads(m.group(1))
+            try:
+                return json.loads(m.group(1))
+            except ValueError:
+                pass
+        repaired = _repair_truncated_json(cleaned)
+        if repaired is not None:
+            _say("recovered truncated JSON response")
+            return repaired
         raise
 
 
@@ -59,10 +90,10 @@ def _wait(attempt, retry_after=None):
     base = BACKOFF[min(attempt, len(BACKOFF) - 1)]
     if retry_after:
         try:
-            base = max(base, min(float(retry_after), 120))
+            base = max(base, min(float(retry_after), 90))
         except ValueError:
             pass
-    time.sleep(base + random.uniform(0, 5))
+    time.sleep(base + random.uniform(0, 3))
 
 
 def complete_json(system, user, images=None):
@@ -77,8 +108,6 @@ def complete_json(system, user, images=None):
             return _anthropic(system, user, images or [])
         return _gemini(system, user, images or [])
     except AIUnavailable as e:
-        # Yogunluk/kota kaynakli bir basarisizliktan sonra ayni calismada
-        # tekrar tekrar beklememek icin kisa sure AI'yi kapat.
         if "quota/unavailable" in str(e) or "anthropic unavailable" in str(e):
             _down_until = time.time() + COOLDOWN
         raise
@@ -91,12 +120,19 @@ def _gemini(system, user, images):
     parts = [{"text": user}]
     for mime, data in images:
         parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}})
-    body = {"systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
-    # Google eski modelleri kapatabiliyor: model bulunamazsa siradaki denenir.
-    models = [m for m in dict.fromkeys([config.GEMINI_MODEL] + GEMINI_FALLBACKS)
-              if m and m not in _dead_models]
+    body = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": 0.7,
+            "maxOutputTokens": 4096,
+        },
+    }
+    models = [
+        m for m in dict.fromkeys([config.GEMINI_MODEL] + GEMINI_FALLBACKS)
+        if m and m not in _dead_models
+    ]
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for attempt in range(len(BACKOFF)):
@@ -132,11 +168,17 @@ def _anthropic(system, user, images):
     if not config.ANTHROPIC_API_KEY:
         _say("ANTHROPIC_API_KEY is empty")
         raise AIUnavailable("no ANTHROPIC_API_KEY")
-    content = [{"type": "image", "source": {"type": "base64", "media_type": m, "data": base64.b64encode(d).decode()}}
-               for m, d in images]
+    content = [
+        {"type": "image", "source": {"type": "base64", "media_type": m, "data": base64.b64encode(d).decode()}}
+        for m, d in images
+    ]
     content.append({"type": "text", "text": user})
-    body = {"model": config.ANTHROPIC_MODEL, "max_tokens": 4000, "system": system,
-            "messages": [{"role": "user", "content": content}]}
+    body = {
+        "model": config.ANTHROPIC_MODEL,
+        "max_tokens": 4000,
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
+    }
     hdr = {"x-api-key": config.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"}
     for attempt in range(len(BACKOFF)):
         try:
