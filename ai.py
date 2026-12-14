@@ -13,7 +13,7 @@ from . import config, db
 log = logging.getLogger("ai")
 
 
-GEMINI_FALLBACKS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-3.8-flash"]
 
 
 class AIUnavailable(Exception):
@@ -67,9 +67,9 @@ def _gemini(system, user, images):
     models = list(dict.fromkeys([config.GEMINI_MODEL] + GEMINI_FALLBACKS))
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        for attempt in range(3):
+        for attempt in range(2):
             try:
-                r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=90)
+                r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=60)
             except httpx.HTTPError as e:
                 _say(f"network error {type(e).__name__}")
                 time.sleep(5 * (attempt + 1))

@@ -87,11 +87,15 @@ def tick(force=None):
     if force == "plan" or force_prep or due("plan", daily_at=(3, 30)) or schedule.queue_size("REELS") < config.MIN_QUEUE // 2 + 1:
         run_job("prepare", prepare_pipeline, results)
         done("plan")
+        done("upgrade")  # az once AI denendi, hemen tekrar deneme
         prep = results.get("prepare")
         if isinstance(prep, tuple) and prep[1].get("REELS", 0) > 0:
             notify.alert(f"Kuyruk dusuk: {prep[1]['REELS']} Reels slotu bos (yeterli uygun icerik yok).")
     if not force or force == "publish":
         run_job("publish", publish.tick, results)
+    if due("upgrade", every=timedelta(minutes=55)):
+        run_job("upgrade", choose.upgrade, results)
+        done("upgrade")
     if force == "moderate" or due("moderate", every=timedelta(minutes=28)):
         run_job("moderate", moderate.run, results)
         done("moderate")
