@@ -17,20 +17,29 @@ def _resolve_url(cand):
     return graph.fresh_media_url(cand["source_handle"], cand["media_id"])
 
 
-def tick():
+def tick(manual=False):
+    """manual=True (Actions'tan job=publish): vakti gelmiş gönderi yoksa sıradaki Reels'i şimdiye çeker, en fazla 1 gönderi paylaşır."""
     now = db.now()
     done = 0
+    limit = 1 if manual else MAX_PER_TICK
     with db.connect() as c:
         # Çok gecikmiş olanları atla (mesela uzun kesinti sonrası aynı anda yığılma olmasın)
         c.execute("UPDATE posts SET status='missed' WHERE status='scheduled' AND scheduled_utc<?",
                   (db.iso(now - timedelta(hours=MAX_LATE_HOURS)),))
         c.execute("UPDATE candidates SET status='selected' WHERE status='scheduled' AND id IN "
                   "(SELECT candidate_id FROM posts WHERE status='missed')")
+        if manual and not config.DRY_RUN:
+            has_due = c.execute("SELECT COUNT(*) FROM posts WHERE status='scheduled' AND scheduled_utc<=?", (db.iso(now),)).fetchone()[0]
+            if not has_due:
+                nxt = c.execute("SELECT id FROM posts WHERE status='scheduled' AND kind='REELS' ORDER BY scheduled_utc LIMIT 1").fetchone()
+                if nxt:
+                    c.execute("UPDATE posts SET scheduled_utc=? WHERE id=?", (db.iso(now - timedelta(minutes=1)), nxt["id"]))
+                    db.audit("manual_publish_pull", f"post={nxt['id']}")
         due = c.execute("SELECT p.*, cd.source_handle, cd.media_id, cd.media_url, cd.kind AS ckind, cd.asset_id "
                         "FROM posts p JOIN candidates cd ON cd.id=p.candidate_id "
                         "WHERE p.status='scheduled' AND p.scheduled_utc<=? ORDER BY "
                         "CASE p.kind WHEN 'REELS' THEN 0 ELSE 1 END, p.scheduled_utc LIMIT ?",
-                        (db.iso(now), MAX_PER_TICK)).fetchall()
+                        (db.iso(now), limit)).fetchall()
     for p in due:
         cand = {"kind": p["ckind"], "media_url": p["media_url"], "source_handle": p["source_handle"],
                 "media_id": p["media_id"]}

@@ -1,6 +1,5 @@
 """Aşama 2: AI ile toplu skorlama ve etkileşim odaklı açıklama üretimi.
 Kredi satırı AI'a bırakılmaz, şablondan eklenir."""
-import json
 import logging
 import random
 import re
@@ -59,68 +58,6 @@ def _tags(raw):
     return out[:8]
 
 
-def _ask(rows):
-    """Adaylari AI'a puanlatir. {id: sonuc} doner; AI yoksa hata firlatir."""
-    payload = [{"id": r["id"], "caption": (r["caption"] or "")[:300], "engagement_ratio": round(r["ratio"], 2)}
-               for r in rows]
-    imgs = [t for t in (_thumb(r["thumb_url"]) for r in rows[:12] if r["thumb_url"]) if t]
-    out = ai.complete_json(SYSTEM, "Candidates:\n" + json.dumps(payload), imgs)
-    return {int(x["id"]): x for x in out if isinstance(x, dict) and "id" in x}
-
-
-def _fields(it, rnd):
-    try:
-        score = float(it.get("score", 0))
-    except (TypeError, ValueError):
-        score = 0.0
-    hook = _sanitize(it.get("hook")) or rnd.choice(FB_HOOKS)
-    q = _sanitize(it.get("question")) or rnd.choice(FB_QUESTIONS)
-    return (score, _sanitize(it.get("reasoning")), hook, q,
-            " ".join(_tags(it.get("hashtags"))), _sanitize(it.get("story_text")))
-
-
-def upgrade(limit=25):
-    """Yogunlukta sablonla hazirlanmis, henuz paylasilmamis icerikleri AI ile yeniden yazar.
-    AI yine yanit vermezse hicbir sey degismez; kuyruk oldugu gibi kalir."""
-    with db.connect() as c:
-        rows = c.execute(
-            "SELECT cd.* FROM candidates cd JOIN ai_scores a ON a.candidate_id=cd.id "
-            "LEFT JOIN posts p ON p.candidate_id=cd.id AND p.status='scheduled' "
-            "WHERE a.fallback=1 AND cd.status IN ('scheduled','selected','review') "
-            "ORDER BY p.scheduled_utc IS NULL, p.scheduled_utc, cd.ratio DESC LIMIT ?", (limit,)).fetchall()
-    if not rows:
-        return 0
-    try:
-        items = _ask(rows)
-    except (ai.AIUnavailable, ValueError, TypeError, KeyError) as e:
-        log.warning("AI still unavailable (%s), keeping templates", type(e).__name__)
-        return 0
-    n = 0
-    rnd = random.Random(db.iso())
-    with db.connect() as c:
-        for r in rows:
-            it = items.get(r["id"])
-            if not it:
-                continue
-            score, reason, hook, q, tags, st = _fields(it, rnd)
-            c.execute("UPDATE ai_scores SET score=?, reasoning=?, hook=?, question=?, hashtags=?, story_text=?, "
-                      "fallback=0 WHERE candidate_id=?", (score, reason, hook, q, tags, st, r["id"]))
-            ai_row = c.execute("SELECT * FROM ai_scores WHERE candidate_id=?", (r["id"],)).fetchone()
-            good = score >= config.AI_MIN_SCORE
-            post = c.execute("SELECT id, kind FROM posts WHERE candidate_id=? AND status='scheduled'",
-                             (r["id"],)).fetchone()
-            if post and good:
-                cap = build_caption(r, ai_row) if post["kind"] == "REELS" else st
-                c.execute("UPDATE posts SET caption=? WHERE id=?", (cap, post["id"]))
-            else:
-                if post:  # AI zayif buldu: paylasimi iptal et, slot sonraki planlamada dolar
-                    c.execute("UPDATE posts SET status='cancelled' WHERE id=?", (post["id"],))
-                c.execute("UPDATE candidates SET status=? WHERE id=?", ("selected" if good else "review", r["id"]))
-            n += 1
-    db.audit("upgrade", f"rewritten={n}")
-    return n
-
-
 def run(limit=25):
     with db.connect() as c:
         rows = c.execute("SELECT * FROM candidates WHERE status='shortlisted' AND kind!='ORIGINAL' "
@@ -129,7 +66,11 @@ def run(limit=25):
         return 0, False
     fallback = False
     try:
-        items = _ask(rows)
+        payload = [{"id": r["id"], "caption": (r["caption"] or "")[:300], "engagement_ratio": round(r["ratio"], 2)}
+                   for r in rows]
+        imgs = [t for t in (_thumb(r["thumb_url"]) for r in rows[:12] if r["thumb_url"]) if t]
+        out = ai.complete_json(SYSTEM, "Candidates:\n" + __import__("json").dumps(payload), imgs)
+        items = {int(x["id"]): x for x in out if isinstance(x, dict) and "id" in x}
     except (ai.AIUnavailable, ValueError, TypeError, KeyError) as e:
         log.warning("AI unavailable (%s), using fallback", type(e).__name__)
         items, fallback = {}, True
@@ -139,17 +80,24 @@ def run(limit=25):
         for r in rows:
             it = items.get(r["id"])
             if it:
-                score, reason, hook, q, tags, st = _fields(it, rnd)
-                fb = 0
+                try:
+                    score = float(it.get("score", 0))
+                except (TypeError, ValueError):
+                    score = 0.0
+                hook, q = _sanitize(it.get("hook")), _sanitize(it.get("question"))
+                tags, st = _tags(it.get("hashtags")), _sanitize(it.get("story_text"))
+                reason, fb = _sanitize(it.get("reasoning")), 0
             elif fallback:
                 # AI yok: yalnızca güçlü etkileşim oranı olanları, hazır şablonla seç
                 score = 7.0 if r["ratio"] >= 2.0 else 5.0
                 hook, q = rnd.choice(FB_HOOKS), rnd.choice(FB_QUESTIONS)
-                tags, st, reason, fb = " ".join(_tags([])), "Wild moments", "fallback template", 1
+                tags, st, reason, fb = _tags([]), "Wild moments", "fallback template", 1
             else:
                 continue
+            if not hook or not q:
+                hook, q = hook or rnd.choice(FB_HOOKS), q or rnd.choice(FB_QUESTIONS)
             c.execute("INSERT OR REPLACE INTO ai_scores(candidate_id,score,reasoning,hook,question,hashtags,story_text,fallback)"
-                      " VALUES(?,?,?,?,?,?,?,?)", (r["id"], score, reason, hook, q, tags, st, fb))
+                      " VALUES(?,?,?,?,?,?,?,?)", (r["id"], score, reason, hook, q, " ".join(tags), st, fb))
             c.execute("UPDATE candidates SET status=? WHERE id=?",
                       ("selected" if score >= config.AI_MIN_SCORE else "review", r["id"]))
             n += 1

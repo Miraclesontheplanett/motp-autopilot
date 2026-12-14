@@ -25,7 +25,7 @@ STORIES_PER_DAY = int(env("STORIES_PER_DAY", "3"))
 # AI: gemini (ücretsiz kota) | anthropic
 AI_PROVIDER = env("AI_PROVIDER", "gemini")
 GEMINI_API_KEY = env("GEMINI_API_KEY")
-GEMINI_MODEL = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_MODEL = env("GEMINI_MODEL", "gemini-2.5-flash")
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY")
 ANTHROPIC_MODEL = env("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 AI_MAX_CALLS_PER_DAY = int(env("AI_MAX_CALLS_PER_DAY", "80"))
