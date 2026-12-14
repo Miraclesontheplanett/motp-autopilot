@@ -73,3 +73,62 @@ def tick(force=None):
     db.init()
     results = {}
     mode = "DRY_RUN" if config.DRY_RUN else "LIVE"
+    if force == "collect" or due("collect", every=timedelta(hours=3)):
+        run_job("collect", collect.run, results)
+        done("collect")
+        force_prep = True
+    else:
+        force_prep = False
+    if force == "audience" or due("audience", daily_at=(5, 0)):
+        run_job("audience", schedule.refresh_audience, results)
+        done("audience")
+    if force == "plan":
+        run_job("reset", reset_fallback, results)
+    if force == "plan" or force_prep or due("plan", daily_at=(3, 30)) or schedule.queue_size("REELS") < config.MIN_QUEUE // 2 + 1:
+        run_job("prepare", prepare_pipeline, results)
+        done("plan")
+        prep = results.get("prepare")
+        if isinstance(prep, tuple) and prep[1].get("REELS", 0) > 0:
+            notify.alert(f"Kuyruk dusuk: {prep[1]['REELS']} Reels slotu bos (yeterli uygun icerik yok).")
+    if not force or force == "publish":
+        run_job("publish", publish.tick, results)
+    if force == "moderate" or due("moderate", every=timedelta(minutes=28)):
+        run_job("moderate", moderate.run, results)
+        done("moderate")
+    if force == "metrics" or due("metrics", daily_at=(5, 30)):
+        run_job("metrics", metrics.run, results)
+        done("metrics")
+    if force == "weekly" or due("weekly", weekly_at=(6, 6)):
+        run_job("weekly", original.weekly, results)
+        done("weekly")
+    if force == "heartbeat" or due("heartbeat", weekly_at=(0, 4)):
+        def hb():
+            graph.me_ok()
+            notify.alert(f"Sistem calisiyor ({mode}). Kuyruk: {schedule.queue_size('REELS')} Reels, {schedule.queue_size('STORIES')} Story.")
+            return "ok"
+        run_job("heartbeat", hb, results)
+        done("heartbeat")
+    db.audit("tick", f"{mode} {results}")
+    if config.DRY_RUN and due("report", daily_at=(18, 0)):
+        with db.connect() as c:
+            rows = c.execute("SELECT kind, scheduled_utc FROM posts WHERE status IN ('scheduled','dry') ORDER BY scheduled_utc LIMIT 12").fetchall()
+        notify.alert("DRY_RUN raporu, planlanan gonderiler: " + "; ".join(f"{r['kind']} {r['scheduled_utc']}" for r in rows))
+        done("report")
+    for k, v in results.items():
+        print(f"{k}: {v}")
+    return results
+
+
+def main(argv):
+    force = argv[1] if len(argv) > 1 and argv[1] else None
+    code = 0
+    try:
+        tick(force)
+    except graph.GraphError as e:
+        print("AUTH ERROR", e.code)
+        notify.alert("Instagram token gecersiz. Yeni token alip GitHub Secrets'i guncelleyin.", urgent=True)
+        code = 1
+    if notify.URGENT_UNDELIVERED:
+        print("URGENT (no notification channel):", len(notify.URGENT_UNDELIVERED))
+        code = 1
+    return code

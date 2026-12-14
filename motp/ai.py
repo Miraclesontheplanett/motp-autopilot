@@ -1,9 +1,9 @@
-"""AI katmanı. Sağlayıcı ortam değişkeniyle seçilir (gemini | anthropic).
-Günlük çağrı sınırı aşılırsa AIUnavailable fırlatır, çağıran taraf kural tabanlı yedeğe döner."""
+"""AI katmani. Saglayici ortam degiskeniyle secilir (gemini | anthropic)."""
 import base64
 import json
 import logging
 import re
+import sys
 import time
 
 import httpx
@@ -13,14 +13,22 @@ from . import config, db
 log = logging.getLogger("ai")
 
 
+GEMINI_FALLBACKS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+
 class AIUnavailable(Exception):
     pass
+
+
+def _say(msg):
+    print(f"AI: {msg}", file=sys.stderr, flush=True)
 
 
 def _budget():
     key = "ai_calls_" + db.now().strftime("%Y%m%d")
     n = int(db.kv_get(key, "0"))
     if n >= config.AI_MAX_CALLS_PER_DAY:
+        _say("daily AI call budget reached")
         raise AIUnavailable("daily AI call budget reached")
     db.kv_set(key, n + 1)
 
@@ -47,6 +55,7 @@ def complete_json(system, user, images=None):
 
 def _gemini(system, user, images):
     if not config.GEMINI_API_KEY:
+        _say("GEMINI_API_KEY is empty")
         raise AIUnavailable("no GEMINI_API_KEY")
     parts = [{"text": user}]
     for mime, data in images:
@@ -54,27 +63,41 @@ def _gemini(system, user, images):
     body = {"systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.GEMINI_MODEL}:generateContent"
-    for attempt in range(3):
-        try:
-            r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=90)
-        except httpx.HTTPError:
-            time.sleep(5 * (attempt + 1))
-            continue
-        if r.status_code == 429 or r.status_code >= 500:
-            time.sleep(10 * (attempt + 1))
-            continue
-        if r.status_code >= 400:
-            raise AIUnavailable(f"gemini HTTP {r.status_code}")
-        try:
-            return _extract_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-        except (KeyError, IndexError, ValueError):
-            raise AIUnavailable("gemini bad response")
+    # Google eski modelleri kapatabiliyor: model bulunamazsa siradaki denenir.
+    models = list(dict.fromkeys([config.GEMINI_MODEL] + GEMINI_FALLBACKS))
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        for attempt in range(3):
+            try:
+                r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=90)
+            except httpx.HTTPError as e:
+                _say(f"network error {type(e).__name__}")
+                time.sleep(5 * (attempt + 1))
+                continue
+            if r.status_code == 429 or r.status_code >= 500:
+                _say(f"gemini HTTP {r.status_code} model={model}: {r.text[:300]}")
+                time.sleep(10 * (attempt + 1))
+                continue
+            if r.status_code == 404:
+                _say(f"model not found: {model}: {r.text[:200]}")
+                break
+            if r.status_code >= 400:
+                _say(f"gemini HTTP {r.status_code} model={model}: {r.text[:300]}")
+                raise AIUnavailable(f"gemini HTTP {r.status_code}")
+            try:
+                answer = r.json()["candidates"][0]["content"]["parts"]
+                out = _extract_json("".join(p.get("text", "") for p in answer if not p.get("thought")))
+            except (KeyError, IndexError, ValueError):
+                _say(f"gemini bad response: {r.text[:200]}")
+                raise AIUnavailable("gemini bad response")
+            _say(f"ok model={model}")
+            return out
     raise AIUnavailable("gemini quota/unavailable")
 
 
 def _anthropic(system, user, images):
     if not config.ANTHROPIC_API_KEY:
+        _say("ANTHROPIC_API_KEY is empty")
         raise AIUnavailable("no ANTHROPIC_API_KEY")
     content = [{"type": "image", "source": {"type": "base64", "media_type": m, "data": base64.b64encode(d).decode()}}
                for m, d in images]
@@ -85,16 +108,20 @@ def _anthropic(system, user, images):
     for attempt in range(3):
         try:
             r = httpx.post("https://api.anthropic.com/v1/messages", json=body, headers=hdr, timeout=90)
-        except httpx.HTTPError:
+        except httpx.HTTPError as e:
+            _say(f"network error {type(e).__name__}")
             time.sleep(5 * (attempt + 1))
             continue
         if r.status_code == 429 or r.status_code >= 500:
+            _say(f"anthropic HTTP {r.status_code}: {r.text[:200]}")
             time.sleep(10 * (attempt + 1))
             continue
         if r.status_code >= 400:
+            _say(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
             raise AIUnavailable(f"anthropic HTTP {r.status_code}")
         try:
             return _extract_json(r.json()["content"][0]["text"])
         except (KeyError, IndexError, ValueError):
+            _say("anthropic bad response")
             raise AIUnavailable("anthropic bad response")
     raise AIUnavailable("anthropic unavailable")
