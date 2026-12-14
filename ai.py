@@ -13,6 +13,9 @@ from . import config, db
 log = logging.getLogger("ai")
 
 
+GEMINI_FALLBACKS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+
 class AIUnavailable(Exception):
     pass
 
@@ -60,26 +63,35 @@ def _gemini(system, user, images):
     body = {"systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.GEMINI_MODEL}:generateContent"
-    for attempt in range(3):
-        try:
-            r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=90)
-        except httpx.HTTPError as e:
-            _say(f"network error {type(e).__name__}")
-            time.sleep(5 * (attempt + 1))
-            continue
-        if r.status_code == 429 or r.status_code >= 500:
-            _say(f"gemini HTTP {r.status_code}: {r.text[:200]}")
-            time.sleep(10 * (attempt + 1))
-            continue
-        if r.status_code >= 400:
-            _say(f"gemini HTTP {r.status_code} model={config.GEMINI_MODEL}: {r.text[:300]}")
-            raise AIUnavailable(f"gemini HTTP {r.status_code}")
-        try:
-            return _extract_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-        except (KeyError, IndexError, ValueError):
-            _say(f"gemini bad response: {r.text[:200]}")
-            raise AIUnavailable("gemini bad response")
+    # Google eski modelleri kapatabiliyor: model bulunamazsa siradaki denenir.
+    models = list(dict.fromkeys([config.GEMINI_MODEL] + GEMINI_FALLBACKS))
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        for attempt in range(3):
+            try:
+                r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=90)
+            except httpx.HTTPError as e:
+                _say(f"network error {type(e).__name__}")
+                time.sleep(5 * (attempt + 1))
+                continue
+            if r.status_code == 429 or r.status_code >= 500:
+                _say(f"gemini HTTP {r.status_code} model={model}: {r.text[:300]}")
+                time.sleep(10 * (attempt + 1))
+                continue
+            if r.status_code == 404:
+                _say(f"model not found: {model}: {r.text[:200]}")
+                break
+            if r.status_code >= 400:
+                _say(f"gemini HTTP {r.status_code} model={model}: {r.text[:300]}")
+                raise AIUnavailable(f"gemini HTTP {r.status_code}")
+            try:
+                answer = r.json()["candidates"][0]["content"]["parts"]
+                out = _extract_json("".join(p.get("text", "") for p in answer if not p.get("thought")))
+            except (KeyError, IndexError, ValueError):
+                _say(f"gemini bad response: {r.text[:200]}")
+                raise AIUnavailable("gemini bad response")
+            _say(f"ok model={model}")
+            return out
     raise AIUnavailable("gemini quota/unavailable")
 
 
