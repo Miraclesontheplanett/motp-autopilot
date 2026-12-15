@@ -41,6 +41,14 @@ jobs:
 
       - run: pip install -r requirements.txt
 
+      - name: ffmpeg kur (yoksa)
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -1
+
       - name: Calistir
         id: run
         env:
