@@ -1,13 +1,16 @@
-"""Haftalık özgün içerik: AI fikir + bilgi doğrulama + lisanslı (Pexels) video üzerine metin bindirme.
+"""Haftalık özgün içerik: AI fikir + bilgi doğrulama + lisanslı (Pixabay) video üzerine metin bindirme.
 Gerçek gibi görünen AI üretimi sahte hayvan videosu ÜRETİLMEZ."""
 import logging
+import re
+import shutil
 import subprocess
 import tempfile
+import textwrap
 from pathlib import Path
 
 import httpx
 
-from . import ai, config, db, metrics
+from . import ai, config, db, media, metrics
 from .choose import _sanitize, _tags
 
 log = logging.getLogger("original")
@@ -33,40 +36,53 @@ def _font():
     return None
 
 
-def _pexels(query):
-    r = httpx.get("https://api.pexels.com/videos/search",
-                  params={"query": query, "orientation": "portrait", "per_page": 8, "size": "medium"},
-                  headers={"Authorization": config.PEXELS_API_KEY}, timeout=30)
+AI_TAGS = {"ai generated", "ai-generated", "aigenerated", "artificial intelligence", "midjourney", "generated", "ai"}
+MAX_CLIP_BYTES = 200 * 1024 * 1024
+
+
+def _pixabay(query, skip_ids=()):
+    """Pixabay'dan hareketli, konuyla ilgili, yapay zeka etiketi olmayan bir klip bulur.
+    Dondurur: (hit, indirme_adresi) ya da (None, None)."""
+    r = httpx.get("https://pixabay.com/api/videos/",
+                  params={"key": config.PIXABAY_API_KEY, "q": query[:100], "video_type": "film",
+                          "per_page": 20, "safesearch": "true"},
+                  timeout=30)
     r.raise_for_status()
-    for v in r.json().get("videos", []):
-        if not (8 <= (v.get("duration") or 0) <= 40):
+    words = [w for w in re.findall(r"[a-z]+", query.lower()) if len(w) > 3]
+    for v in r.json().get("hits", []):
+        if v.get("id") in skip_ids:
             continue
-        files = sorted([f for f in v["video_files"] if f.get("file_type") == "video/mp4" and (f.get("height") or 0) >= 1080],
-                       key=lambda f: f["height"])
+        if not (8 <= (v.get("duration") or 0) <= 60):
+            continue
+        tags = {t.strip() for t in (v.get("tags") or "").lower().split(",")}
+        if tags & AI_TAGS:
+            continue
+        # konuyla ilgisiz klipleri ele: aranan kelimelerden en az biri etiketlerde gecmeli
+        if words and not any(w.rstrip("s") in (v.get("tags") or "").lower() for w in words):
+            continue
+        files = [f for f in (v.get("videos") or {}).values()
+                 if isinstance(f, dict) and f.get("url") and (f.get("height") or 0) >= 1080
+                 and 0 < (f.get("size") or 0) <= MAX_CLIP_BYTES]
         if files:
-            return v, files[0]["link"]
+            best = max(files, key=lambda f: f["height"])
+            return v, best["url"]
     return None, None
 
 
 def render(lines, src_url, out):
     font = _font()
     tmp = Path(out).parent
-    with httpx.stream("GET", src_url, timeout=120, follow_redirects=True) as r:
-        r.raise_for_status()
-        raw = tmp / "src.mp4"
-        with open(raw, "wb") as f:
-            for ch in r.iter_bytes(1 << 20):
-                f.write(ch)
+    raw = media.download(src_url, tmp)
     seg = 4.0
     total = min(seg * len(lines), 20.0)
     filt = ["scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"]
     for i, line in enumerate(lines):
         tf = tmp / f"t{i}.txt"
-        tf.write_text(line, encoding="utf-8")
+        tf.write_text(textwrap.fill(line, 20), encoding="utf-8")
         s, e = i * seg, min((i + 1) * seg, total)
         fp = f":fontfile={font}" if font else ""
-        filt.append(f"drawtext=textfile={tf}{fp}:fontsize=64:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=24:"
-                    f"x=(w-text_w)/2:y=h*0.68:enable='between(t,{s},{e})'")
+        filt.append(f"drawtext=textfile={tf}{fp}:fontsize=58:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=24:"
+                    f"x=(w-text_w)/2:y=h*0.60:enable='between(t,{s},{e})'")
     cmd = ["ffmpeg", "-y", "-v", "error", "-stream_loop", "-1", "-i", str(raw), "-t", str(total), "-vf", ",".join(filt),
            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
     subprocess.run(cmd, check=True, timeout=300)
@@ -100,7 +116,7 @@ def delete_asset(asset_id):
 
 
 def weekly():
-    if not config.PEXELS_API_KEY:
+    if not config.PIXABAY_API_KEY:
         return 0
     ideas = ai.complete_json(PLAN_SYS, "Recent performance:\n" + str(metrics.summary()))
     ideas = [i for i in ideas if isinstance(i, dict) and i.get("lines")][:5]
@@ -111,7 +127,7 @@ def weekly():
         if n not in good:
             continue
         try:
-            vid, link = _pexels(idea["search_query"])
+            vid, link = _pixabay(idea["search_query"])
             if not link:
                 continue
             with tempfile.TemporaryDirectory() as td:
@@ -122,12 +138,12 @@ def weekly():
         except Exception as e:
             log.warning("original %s failed: %s", n, type(e).__name__)
             continue
-        credit = f"Footage by {(vid.get('user') or {}).get('name', 'Pexels creator')} / Pexels"
+        credit = f"Footage by {vid.get('user') or 'Pixabay creator'} / Pixabay"
         with db.connect() as c:
             cur = c.execute(
                 "INSERT INTO candidates(source_handle,media_id,permalink,caption,media_url,kind,credit,ts,status,asset_id,created_at,ratio) "
                 "VALUES('original',?,?,?,?,'ORIGINAL',?,?,'selected',?,?,?)",
-                (tag, vid.get("url"), idea.get("title", ""), url, credit, db.iso(), asset, db.iso(), 3.0))
+                (tag, vid.get("pageURL"), idea.get("title", ""), url, credit, db.iso(), asset, db.iso(), 3.0))
             c.execute("INSERT INTO ai_scores(candidate_id,score,reasoning,hook,question,hashtags,story_text) VALUES(?,?,?,?,?,?,?)",
                       (cur.lastrowid, 9.0, "original verified", _sanitize(idea["lines"][0]),
                        _sanitize(idea.get("question")) or "What do you think?", " ".join(_tags(idea.get("hashtags"))),
@@ -135,3 +151,47 @@ def weekly():
         made += 1
     db.audit("original_weekly", f"made={made}")
     return made
+
+
+# Dogrulanmis, herkesce bilinen yedek fikir (sadece onizleme icin, AI yokken).
+FALLBACK_IDEA = {"title": "Octopus hearts", "search_query": "octopus",
+                 "lines": ["Did you know?", "Octopuses have three hearts", "Two pump blood to the gills", "One pumps it to the body"],
+                 "question": "Which sea creature fascinates you most?",
+                 "hashtags": ["#octopus", "#oceanlife", "#didyouknow", "#wildlife", "#nature"],
+                 "story_text": "Did you know? Octopuses have three hearts."}
+
+
+def sample():
+    """ONIZLEME: tek bir ornek video uretir, hicbir yere yuklemez/paylasmaz/kuyruga eklemez.
+    Dosyalar 'preview' klasorune yazilir; workflow bunu 'preview' adli artifact olarak saklar."""
+    if not config.PIXABAY_API_KEY:
+        raise RuntimeError("PIXABAY_API_KEY bos: GitHub Secrets'a ekleyin ve autopilot.yml'de tanimli olsun")
+    note = "AI fikri + dogrulama"
+    try:
+        ideas = ai.complete_json(PLAN_SYS, "Recent performance:\n" + str(metrics.summary()))
+        ideas = [i for i in ideas if isinstance(i, dict) and i.get("lines")][:5]
+        verdict = ai.complete_json(VERIFY_SYS, str([{"i": n, "lines": i["lines"]} for n, i in enumerate(ideas)]))
+        good = {int(v["i"]) for v in verdict if isinstance(v, dict) and v.get("ok") is True}
+        ideas = [i for n, i in enumerate(ideas) if n in good]
+    except ai.AIUnavailable:
+        ideas = []
+    if not ideas:
+        ideas, note = [FALLBACK_IDEA], "YEDEK fikir (AI yok/dogrulama gecmedi)"
+    preview = config.ROOT / "preview"
+    preview.mkdir(parents=True, exist_ok=True)
+    for idea in ideas:
+        vid, link = _pixabay(idea["search_query"])
+        if not link:
+            continue
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out.mp4"
+            render([_sanitize(x)[:60] for x in idea["lines"][:4]], link, out)
+            shutil.copy(out, preview / "sample.mp4")
+        info = [f"title: {idea.get('title')}", f"fikir kaynagi: {note}",
+                "lines:"] + [f"  - {x}" for x in idea["lines"][:4]] + [
+                f"question: {idea.get('question')}", f"hashtags: {idea.get('hashtags')}",
+                f"klip sayfasi (kontrol edin): {vid.get('pageURL')}", f"klip sahibi: {vid.get('user')}",
+                f"klip etiketleri: {vid.get('tags')}"]
+        (preview / "sample.txt").write_text("\n".join(info), encoding="utf-8")
+        return f"sample ok ({note}): {vid.get('pageURL')}"
+    raise RuntimeError("Pixabay'da uygun klip bulunamadi (konu/sure/cozunurluk/etiket filtreleri)")

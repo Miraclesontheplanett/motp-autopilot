@@ -109,6 +109,8 @@ def tick(force=None):
     if force == "metrics" or due("metrics", daily_at=(5, 30)):
         run_job("metrics", metrics.run, results)
         done("metrics")
+    if force == "sample":
+        run_job("sample", original.sample, results)
     if force == "weekly" or due("weekly", weekly_at=(6, 6)):
         run_job("weekly", original.weekly, results)
         done("weekly")

@@ -32,6 +32,7 @@ AI_MAX_CALLS_PER_DAY = int(env("AI_MAX_CALLS_PER_DAY", "80"))
 AI_MIN_SCORE = float(env("AI_MIN_SCORE", "6.5"))
 
 PEXELS_API_KEY = env("PEXELS_API_KEY")
+PIXABAY_API_KEY = env("PIXABAY_API_KEY")
 
 # online_followers saatleri hangi saat diliminde dönüyor? (Meta dokümanını doğrulayın)
 INSIGHTS_TZ = env("INSIGHTS_TZ", "America/Los_Angeles")
