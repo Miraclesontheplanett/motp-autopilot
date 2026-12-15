@@ -263,7 +263,8 @@ def _generate_ai_ambient_wav(idea, out_wav, target_seconds=14.0):
     )
     if api_key:
         try:
-            endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+            m_aud = getattr(config, "GEMINI_AUDIO_MODEL", "") or "gemini-3.5-flash-lite"
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{m_aud}:generateContent"
             r = httpx.post(
                 f"{endpoint}?key={api_key}",
                 json={
@@ -379,7 +380,8 @@ def _prepare_voiceover_audio(narration, tmp_dir):
     api_key = getattr(config, "GEMINI_API_KEY", "") or ""
     if api_key:
         try:
-            endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+            m_vo = getattr(config, "GEMINI_AUDIO_MODEL", "") or "gemini-3.5-flash-lite"
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{m_vo}:generateContent"
             r = httpx.post(
                 f"{endpoint}?key={api_key}",
                 json={
@@ -589,25 +591,50 @@ def _generate_ai_scene_mp4(scene_desc, subject, out_mp4, duration_sec=5.0, motio
     )
 
     img_bytes = None
-    endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent"
-    r = httpx.post(
-        f"{endpoint}?key={api_key}",
-        json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseModalities": ["IMAGE"]},
-        },
-        timeout=90,
-    )
-    r.raise_for_status()
-    data = r.json()
-    for cand in data.get("candidates", []):
-        for part in (cand.get("content") or {}).get("parts", []):
-            inline = part.get("inlineData") or part.get("inline_data")
-            if isinstance(inline, dict) and inline.get("data"):
-                img_bytes = base64.b64decode(inline["data"])
+    models_to_try = [
+        getattr(config, "GEMINI_IMAGE_MODEL", "") or "",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-3.8-flash",
+    ]
+    tried = set()
+    last_exc = None
+    for m_name in models_to_try:
+        m_clean = (m_name or "").strip()
+        if not m_clean or m_clean in tried:
+            continue
+        tried.add(m_clean)
+        try:
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{m_clean}:generateContent"
+            r = httpx.post(
+                f"{endpoint}?key={api_key}",
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseModalities": ["IMAGE"]},
+                },
+                timeout=90,
+            )
+            if r.status_code in (404, 429, 503):
+                last_exc = httpx.HTTPStatusError(f"HTTP {r.status_code} for {m_clean}", request=r.request, response=r)
+                continue
+            r.raise_for_status()
+            data = r.json()
+            for cand in data.get("candidates", []):
+                for part in (cand.get("content") or {}).get("parts", []):
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if isinstance(inline, dict) and inline.get("data"):
+                        img_bytes = base64.b64decode(inline["data"])
+                        break
+                if img_bytes:
+                    break
+            if img_bytes:
                 break
-        if img_bytes:
-            break
+        except Exception as exc:
+            last_exc = exc
+            continue
+
+    if not img_bytes and last_exc is not None:
+        raise last_exc
 
     if not img_bytes:
         raise RuntimeError("Gemini gorsel yaniti bos dondu")
@@ -815,17 +842,30 @@ def _build_visual_for_idea(idea, td_path, mode):
                 primary_meta = vid
         else:
             ai_clip = Path(td_path) / f"ai_scene_{idx}.mp4"
-            ai_meta = _generate_ai_scene_mp4(
-                sc["visual_prompt"],
-                subject,
-                ai_clip,
-                duration_sec=per_scene_sec,
-                motion_seed=idx,
-            )
-            clip_paths.append(ai_clip)
-            sources_used.append("ai_scene")
-            if primary_meta is None:
-                primary_meta = ai_meta
+            try:
+                ai_meta = _generate_ai_scene_mp4(
+                    sc["visual_prompt"],
+                    subject,
+                    ai_clip,
+                    duration_sec=per_scene_sec,
+                    motion_seed=idx,
+                )
+                clip_paths.append(ai_clip)
+                sources_used.append("ai_scene")
+                if primary_meta is None:
+                    primary_meta = ai_meta
+            except Exception as ai_err:
+                log.warning("scene %s AI visual skipped due to %s", idx, type(ai_err).__name__)
+                if not clip_paths:
+                    # Stoktan tek bir genel konu klibi daha dene
+                    fb_vid, fb_link, fb_ok = _pixabay_search(subject, skip_ids=used_stock_ids, subject_keyword=subject)
+                    if fb_ok and fb_link:
+                        clip_paths.append(media.download(fb_link, Path(td_path)))
+                        sources_used.append("stock:fallback")
+                        if primary_meta is None:
+                            primary_meta = fb_vid
+                    else:
+                        raise
 
     stitched_mp4 = Path(td_path) / "multiscene.mp4"
     _stitch_scene_clips(clip_paths, stitched_mp4, per_scene_sec=per_scene_sec)
