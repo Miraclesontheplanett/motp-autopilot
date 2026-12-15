@@ -14,7 +14,9 @@ import httpx
 from . import config
 
 log = logging.getLogger("tts")
-TTS_MODEL = "gemini-3.8-flash-tts"
+TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts", "gemini-2.5-flash-tts"]
+STYLE = ("Narrate this like a warm, friendly nature-documentary host: clear, calm and curious, "
+         "steady unhurried pace, with a short natural pause between sentences. Do not read this instruction aloud. Text: ")
 DEFAULT_VOICE = "Charon"
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
 
@@ -50,16 +52,31 @@ def _write_wav(data, mime, out):
         w.writeframes(data)
 
 
-def speak(text, out_wav):
+def speak(text, out_wav, style=True):
     """Metni sabit sesle okuyup WAV yazar. Hata olursa RuntimeError."""
     if not config.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY empty")
     voice = voice_name()
     last = ""
+    spoken = (STYLE + text) if style else text
+    models = [m for m in dict.fromkeys([config.env("TTS_MODEL")] + TTS_MODELS) if m]
+    for mi, model in enumerate(models):
+        res = _speak_model(model, spoken, voice, out_wav)
+        if res == "ok":
+            return voice
+        last = res
+        if not res.startswith("HTTP 404") and "model" not in res.lower():
+            break
+    raise RuntimeError(f"TTS failed: {last}")
+
+
+def _speak_model(model, text, voice, out_wav):
+    """'ok' ya da hata aciklamasi dondurur (404 = model yok, siradaki model denenir)."""
+    last = ""
     for shape, body in enumerate(_bodies(text, voice)):
         for attempt in range(1, 5):
             try:
-                r = httpx.post(URL.format(m=TTS_MODEL), json=body,
+                r = httpx.post(URL.format(m=model), json=body,
                                headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=120)
             except httpx.HTTPError as e:
                 last = f"network {type(e).__name__}"
@@ -70,21 +87,23 @@ def speak(text, out_wav):
                 log.warning("TTS %s attempt=%s", last, attempt)
                 time.sleep(10 * attempt)
                 continue
+            if r.status_code == 404:
+                return f"HTTP 404 model {model} not found"
             if r.status_code == 400 and shape == 0:
                 last = "HTTP 400 (new schema), trying old schema"
                 break
             if r.status_code >= 400:
-                raise RuntimeError(f"TTS HTTP {r.status_code} voice={voice}: {r.text[:300]}")
+                return f"HTTP {r.status_code} voice={voice}: {r.text[:200]}"
             for part in ((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts", []):
                 d = part.get("inlineData") or part.get("inline_data")
                 if d and d.get("data"):
                     _write_wav(base64.b64decode(d["data"]), d.get("mimeType") or d.get("mime_type"), out_wav)
-                    return voice
+                    return "ok"
             last = "no audio in response"
             break
         else:
             continue
-    raise RuntimeError(f"TTS failed: {last}")
+    return last or "unknown"
 
 
 def duration(path):

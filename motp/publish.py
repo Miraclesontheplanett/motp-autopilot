@@ -17,15 +17,16 @@ def _resolve_url(cand):
     return graph.fresh_media_url(cand["source_handle"], cand["media_id"])
 
 
-def _post_video(kind, url, caption):
+def _post_video(kind, url, caption, reencode=True, hosted_url=None):
     """Videoyu indir -> guvenli MP4'e cevir -> Meta'ya dogrudan yukle (resumable).
     Olmazsa public GitHub Release adresiyle video_url yontemine don.
     Donus: (creation_id, asset_id_or_None)"""
     work = media.workdir()
     asset = None
+    first_err = ""
     try:
         raw = media.download(url, work)
-        prepared = media.transcode(raw, kind)
+        prepared = media.transcode(raw, kind) if reencode else raw
         try:
             cid, uri = graph.create_container_resumable(kind, caption)
             graph.upload_resumable(cid, uri, prepared)
@@ -34,13 +35,22 @@ def _post_video(kind, url, caption):
         except graph.GraphError as e:
             if e.is_auth:
                 raise
+            first_err = f"resumable[{e.code}/{e.subcode}]: {str(e)[:90]}"
             log.warning("resumable failed (%s), trying hosted url", str(e)[:120])
-            print(f"PUBLISH resumable failed: {str(e)[:200]}")
-        from . import original
-        tag = f"post-{db.now().strftime('%Y%m%d%H%M%S')}"
-        hosted, asset = original.upload_asset(prepared, tag)
-        cid = graph.create_container(kind, hosted, caption)
-        graph.wait_container(cid)
+            print(f"PUBLISH resumable failed: code={e.code} sub={e.subcode} {str(e)[:200]}")
+        if hosted_url:
+            hosted = hosted_url
+        else:
+            from . import original
+            tag = f"post-{db.now().strftime('%Y%m%d%H%M%S')}"
+            hosted, asset = original.upload_asset(prepared, tag)
+        try:
+            cid = graph.create_container(kind, hosted, caption)
+            graph.wait_container(cid)
+        except graph.GraphError as e2:
+            print(f"PUBLISH hosted failed: code={e2.code} sub={e2.subcode} {str(e2)[:200]}")
+            raise graph.GraphError(f"{first_err} | hosted[{e2.code}/{e2.subcode}]: {str(e2)[:90]}",
+                                   e2.code, e2.subcode, e2.status)
         return cid, asset
     except graph.GraphError:
         if asset:
@@ -87,9 +97,9 @@ def tick():
                 done += 1
                 continue
             if p["ckind"] == "ORIGINAL":
-                cid = graph.create_container(p["kind"], url, p["caption"] or "")
-                graph.wait_container(cid)
-                tmp_asset = None
+                # Kendi urettigimiz video: yeniden kodlamadan indirip dogrudan Meta'ya yukler (2207076'ya karsi),
+                # olmazsa ayni Release adresini video_url olarak dener.
+                cid, tmp_asset = _post_video(p["kind"], url, p["caption"] or "", reencode=False, hosted_url=url)
             else:
                 cid, tmp_asset = _post_video(p["kind"], url, p["caption"] or "")
             mid = graph.publish(cid)

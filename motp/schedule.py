@@ -80,15 +80,25 @@ def queue_size(kind=None):
         return c.execute(q, args).fetchone()[0]
 
 
-def _best_candidate(c, day_str, taken_originals):
+def _raw_reels_30d(c, now):
+    since = db.iso(now - timedelta(days=30))
+    return c.execute(
+        "SELECT COUNT(*) FROM posts p JOIN candidates cd ON cd.id=p.candidate_id "
+        "WHERE p.kind='REELS' AND cd.kind!='ORIGINAL' AND p.status IN ('scheduled','posted','publishing','dry') "
+        "AND p.scheduled_utc>=?", (since,)).fetchone()[0]
+
+
+def _best_candidate(c, day_str, taken_originals, kind="REELS", raw_ok=True):
     rows = c.execute(
         "SELECT cd.*, a.score AS ai_score FROM candidates cd JOIN ai_scores a ON a.candidate_id=cd.id "
         "WHERE cd.status='selected' AND cd.source_handle NOT IN (SELECT handle FROM sources WHERE blocked=1) AND cd.id NOT IN "
         " (SELECT candidate_id FROM posts WHERE status IN ('scheduled','publishing','posted','dry')) "
         "ORDER BY a.score DESC, cd.ratio DESC").fetchall()
     for r in rows:
-        if r["kind"] == "ORIGINAL" and day_str in taken_originals:
+        if r["kind"] == "ORIGINAL" and taken_originals.get(day_str, 0) >= config.ORIGINALS_PER_DAY:
             continue
+        if kind == "REELS" and r["kind"] != "ORIGINAL" and not raw_ok:
+            continue   # ham Reels ust sinirina ulasildi: Instagram'in orijinallik kuralini korumak icin
         return r
     return None
 
@@ -99,9 +109,12 @@ def plan(horizon_days=3):
     created = 0
     short = {"REELS": 0, "STORIES": 0}
     with db.connect() as c:
-        originals_day = {r["d"] for r in c.execute(
-            "SELECT substr(p.scheduled_utc,1,10) d FROM posts p JOIN candidates cd ON cd.id=p.candidate_id "
-            "WHERE cd.kind='ORIGINAL' AND p.status IN ('scheduled','posted','dry')")}
+        originals_day = {}
+        for r in c.execute(
+                "SELECT substr(p.scheduled_utc,1,10) d, COUNT(*) n FROM posts p JOIN candidates cd ON cd.id=p.candidate_id "
+                "WHERE cd.kind='ORIGINAL' AND p.status IN ('scheduled','posted','dry','publishing') GROUP BY d"):
+            originals_day[r["d"]] = r["n"]
+        raw_used = _raw_reels_30d(c, now)
         for off in range(horizon_days):
             day = (now + timedelta(days=off)).date()
             ds = day.isoformat()
@@ -117,7 +130,7 @@ def plan(horizon_days=3):
                         continue
                     if any(abs((e - when).total_seconds()) < 2 * 3600 for e in existing):
                         continue
-                    cand = _best_candidate(c, ds, originals_day)
+                    cand = _best_candidate(c, ds, originals_day, kind, raw_ok=raw_used < config.RAW_REELS_PER_30D)
                     if not cand:
                         short[kind] += 1
                         continue
@@ -128,7 +141,9 @@ def plan(horizon_days=3):
                     c.execute("UPDATE candidates SET status='scheduled' WHERE id=?", (cand["id"],))
                     existing.append(when)
                     if cand["kind"] == "ORIGINAL":
-                        originals_day.add(ds)
+                        originals_day[ds] = originals_day.get(ds, 0) + 1
+                    elif kind == "REELS":
+                        raw_used += 1
                     created += 1
     db.audit("plan", f"created={created} short={short}")
     return created, short

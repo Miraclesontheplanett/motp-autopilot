@@ -111,9 +111,9 @@ def tick(force=None):
         done("metrics")
     if force == "sample":
         run_job("sample", original.sample, results)
-    if force == "weekly" or due("weekly", weekly_at=(6, 6)):
-        run_job("weekly", original.weekly, results)
-        done("weekly")
+    if force in ("weekly", "originals") or due("originals", every=timedelta(hours=5)):
+        run_job("originals", original.replenish, results)
+        done("originals")
     if force == "heartbeat" or due("heartbeat", weekly_at=(0, 4)):
         def hb():
             graph.me_ok()

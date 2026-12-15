@@ -31,6 +31,11 @@ ANTHROPIC_MODEL = env("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 AI_MAX_CALLS_PER_DAY = int(env("AI_MAX_CALLS_PER_DAY", "80"))
 AI_MIN_SCORE = float(env("AI_MIN_SCORE", "6.5"))
 
+# Ozgun icerik: hazir (yayinlanmamis) video stogu ve gunluk ust sinir
+ORIGINAL_BUFFER = int(env("ORIGINAL_BUFFER", "6"))        # hazirda bekleyen ozgun video sayisi hedefi
+ORIGINALS_PER_DAY = int(env("ORIGINALS_PER_DAY", "2"))    # gunde en fazla kac ozgun video planlansin
+RAW_REELS_PER_30D = int(env("RAW_REELS_PER_30D", "8"))    # 30 gunde en fazla kac ham (baskasindan) Reels
+
 PEXELS_API_KEY = env("PEXELS_API_KEY")
 PIXABAY_API_KEY = env("PIXABAY_API_KEY")
 
