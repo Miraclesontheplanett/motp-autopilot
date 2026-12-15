@@ -64,6 +64,7 @@ Decide "audio_mode" for retention and saves:
 - "voiceover": spoken narration (35-55 words) when fast-paced facts, comparisons, surprising adaptations, conservation stories, or explanations benefit from spoken voice. Write "narration" in a natural, conversational, documentary-host style with short sentences, commas/pauses, and natural pacing (avoid robotic tongue-twisters or overly stiff phrasing).
 - "ambient": natural soundscape (ocean/birds/wind/forest/rain) with NO spoken narration, paired with a richer informative "caption_body" below the post — great for observation challenges, tranquil wildlife moments, or immersive nature scenes.
 - Provide a rich "sound_prompt" describing the exact natural audio atmosphere needed for the scene.
+- Also provide "music_prompt" and "music_query" describing a subtle, gentle, non-intrusive background music track that fits the mood of the wildlife story without ever overpowering spoken narration or nature sounds (e.g. "soft warm ambient pad and gentle acoustic marimba/piano texture", "calm subtle cinematic nature underscore with very soft strings").
 
 Only include facts you are highly confident are true and widely documented; no exact numbers unless certain; no medical/political claims.
 Return ONLY a JSON array of objects:
@@ -81,6 +82,8 @@ Return ONLY a JSON array of objects:
   "audio_mode": "voiceover" | "ambient",
   "ambient_query": str,
   "sound_prompt": str,
+  "music_query": str,
+  "music_prompt": str,
   "lines": [3-4 short on-screen lines, each <=60 chars, first line is a curiosity hook, plain text, NO emojis],
   "narration": str (if voiceover: 35-55 word natural spoken English voiceover script; if ambient: empty string ""),
   "caption_body": str (2-4 engaging, informative sentences for the Instagram post description/caption, plain text, no hashtags),
@@ -739,6 +742,123 @@ def _stitch_scene_clips(clip_paths, out_mp4, per_scene_sec=5.0):
         )
 
 
+
+
+def _synth_gentle_music_wav(out_wav, mood_text="calm nature", seconds=14.0, sr=44100):
+    """Konusmayi veya doga sesini bastirmayan, yumusak ve uyumlu bir arka plan fon muzigi sentezler."""
+    n_samples = int(seconds * sr)
+    low = (mood_text or "").lower()
+    # Konu atmosferine gore uyumlu armonik akor dizisi (Hz)
+    if any(k in low for k in ("ocean", "deep", "sea", "whale", "turtle", "dolphin", "water")):
+        chords = [
+            (130.81, 196.00, 261.63),  # C3 - G3 - C4
+            (110.00, 164.81, 246.94),  # A2 - E3 - B3
+            (174.61, 220.00, 261.63),  # F3 - A3 - C4
+            (196.00, 246.94, 293.66),  # G3 - B3 - D4
+        ]
+    elif any(k in low for k in ("snow", "winter", "arctic", "fox", "wolf", "mountain", "peak")):
+        chords = [
+            (146.83, 220.00, 293.66),  # D3 - A3 - D4
+            (130.81, 196.00, 246.94),  # C3 - G3 - B3
+            (116.54, 174.61, 220.00),  # Bb2 - F3 - A3
+            (130.81, 196.00, 261.63),  # C3 - G3 - C4
+        ]
+    else:
+        chords = [
+            (146.83, 220.00, 277.18),  # D3 - A3 - C#4
+            (196.00, 246.94, 293.66),  # G3 - B3 - D4
+            (110.00, 164.81, 220.00),  # A2 - E3 - A3
+            (164.81, 246.94, 329.63),  # E3 - B3 - E4
+        ]
+
+    chord_dur = 3.5
+    lp = 0.0
+    frames = bytearray()
+    for i in range(n_samples):
+        t = i / sr
+        c_idx = int(t / chord_dur) % len(chords)
+        local_t = t % chord_dur
+        # Her akor gecisinde yumusak zarf
+        c_env = min(1.0, local_t / 0.7, max(0.0, (chord_dur - local_t) / 0.8))
+        freqs = chords[c_idx]
+        pad = 0.0
+        for idx_f, f in enumerate(freqs):
+            slow_lfo = 0.75 + 0.25 * math.sin(2 * math.pi * (0.09 + idx_f * 0.03) * t + idx_f)
+            tone = (
+                0.65 * math.sin(2 * math.pi * f * t)
+                + 0.25 * math.sin(2 * math.pi * (f * 2.0) * t + 0.4)
+                + 0.10 * math.sin(2 * math.pi * (f * 0.5) * t)
+            )
+            pad += tone * slow_lfo / len(freqs)
+
+        # Çok hafif yumuşak pluck/marimba dokunuşu (her ~1.75 sn'de bir)
+        note_t = t % 1.75
+        pluck_env = math.exp(-note_t * 6.5) if note_t < 0.9 else 0.0
+        pluck_freq = freqs[(int(t / 1.75) + 1) % len(freqs)] * 2.0
+        pluck = 0.16 * pluck_env * math.sin(2 * math.pi * pluck_freq * t)
+
+        raw_sig = (pad * 0.45 + pluck) * c_env
+        # Yumusak low-pass filtre ile tiz/sertlik birakma
+        lp = 0.92 * lp + 0.08 * raw_sig
+        fade_in_out = min(1.0, t / 1.0, max(0.0, (seconds - t) / 1.2))
+        val = max(-0.75, min(0.75, lp * fade_in_out))
+        frames += struct.pack("<h", int(val * 32767))
+
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(bytes(frames))
+
+
+def _prepare_background_music(idea, tmp_dir, target_seconds=14.0, has_voiceover=False):
+    """Icerige uyumlu, sesi bastirmayan hafif bir fon muzigi hazirlar.
+    Dondurur: (wav_path_or_none, music_source_label)."""
+    out_wav = Path(tmp_dir) / "bg_music.wav"
+    info = idea or {}
+    q = (info.get("music_query") or info.get("ambient_query") or info.get("search_query") or "calm ambient nature").strip()
+    m_prompt = _sanitize(info.get("music_prompt") or f"Subtle calm background music matching {info.get('title') or q}")
+
+    # 1. Pixabay Audio uzerinde hafif fon muzigi/ambient aramayi dene
+    try:
+        r = httpx.get(
+            "https://pixabay.com/api/audio/",
+            params={
+                "key": config.PIXABAY_API_KEY,
+                "q": f"ambient {q}"[:80],
+                "per_page": 10,
+            },
+            timeout=15,
+        )
+        if r.status_code == 200:
+            hits = [
+                h for h in r.json().get("hits", [])
+                if h.get("url") and (h.get("duration") or 0) >= 6
+            ]
+            if hits:
+                chosen = random.choice(hits)
+                raw_m = media.download(chosen["url"], tmp_dir)
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-v", "error",
+                        "-stream_loop", "-1", "-i", str(raw_m),
+                        "-t", f"{target_seconds:.2f}",
+                        "-ar", "44100", "-ac", "2",
+                        str(out_wav),
+                    ],
+                    check=True,
+                    timeout=60,
+                )
+                return out_wav, "stock:PixabayMusic"
+    except Exception as e:
+        log.info("Pixabay music unavailable (%s), synthesizing gentle underscore", type(e).__name__)
+
+    # 2. Icerik ruhuna uygun yumusak fon muzigi sentezle
+    mood_ctx = f"{m_prompt} {q} {info.get('title', '')}"
+    _synth_gentle_music_wav(out_wav, mood_text=mood_ctx, seconds=target_seconds)
+    return out_wav, "ai_gentle_music"
+
+
 def render(lines, src_url, out, narration=None, ambient_idea=None, prebuilt_video=None):
     """1080x1920 dikey video.
     Dondurur: audio_source_label ('gemini_voice', 'tts_natural', 'tts', 'stock:PixabayAudio', 'ai_audio', 'ai_soundscape', veya 'none').
@@ -772,11 +892,47 @@ def render(lines, src_url, out, narration=None, ambient_idea=None, prebuilt_vide
     elif captions_on() and lines:
         log.warning("ffmpeg drawtext filtresi bulunamadi, video yazi bindirmeden olusturuluyor")
 
+    music_wav, msrc = _prepare_background_music(
+        ambient_idea or {},
+        tmp,
+        target_seconds=total,
+        has_voiceover=bool(narration),
+    )
+    if wav and Path(wav).exists() and music_wav and Path(music_wav).exists():
+        audio_src = f"{audio_src}+{msrc}"
+    elif music_wav and Path(music_wav).exists() and audio_src == "none":
+        audio_src = msrc
+
     cmd = ["ffmpeg", "-y", "-v", "error", "-stream_loop", "-1", "-i", str(raw)]
-    if wav and Path(wav).exists():
+    if wav and Path(wav).exists() and music_wav and Path(music_wav).exists():
+        # Konusma varsa fon muzigi cok dusuk (-22dB civari / 0.14), doga sesi varsa hafif altta (0.22)
+        m_gain = 0.14 if narration else 0.22
+        main_af = "loudnorm=I=-16:TP=-1.5:LRA=11,apad" if narration else "volume=0.55,apad"
+        fc = (
+            f"[1:a]{main_af}[main];"
+            f"[2:a]volume={m_gain:.2f},afade=t=in:st=0:d=1.2,afade=t=out:st={max(0.0, total - 1.5):.2f}:d=1.5,apad[bg];"
+            f"[main][bg]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+        )
+        cmd += [
+            "-i", str(wav),
+            "-i", str(music_wav),
+            "-filter_complex", fc,
+            "-map", "0:v:0",
+            "-map", "[aout]",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+        ]
+    elif wav and Path(wav).exists():
         af = "loudnorm=I=-16:TP=-1.5:LRA=11,apad" if narration else "volume=0.55,apad"
         cmd += ["-i", str(wav), "-map", "0:v:0", "-map", "1:a:0",
                 "-af", af, "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2"]
+    elif music_wav and Path(music_wav).exists():
+        cmd += [
+            "-i", str(music_wav),
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-af", f"volume=0.22,afade=t=in:st=0:d=1.2,afade=t=out:st={max(0.0, total - 1.5):.2f}:d=1.5,apad",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+        ]
     else:
         cmd += ["-an"]
     cmd += ["-t", f"{total:.2f}", "-vf", ",".join(filt),
