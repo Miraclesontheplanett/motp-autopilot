@@ -21,6 +21,7 @@ on:
           - heartbeat
           - audience
           - sample
+          - originals
 
 concurrency:
   group: motp-state
@@ -51,14 +52,13 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      - name: ffmpeg kur (yoksa)
+      - name: ffmpeg ve yazi tipi kur
         run: |
-          if ! ffmpeg -filters 2>/dev/null | grep -q drawtext; then
-            curl -sL https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz \
-              | sudo tar xJ --strip-components=2 -C /usr/local/bin --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
-          fi
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
           ffmpeg -version | head -1
-          ffmpeg -filters 2>/dev/null | grep -E "drawtext|loudnorm" | head -n 5
+          ffmpeg -hide_banner -filters 2>/dev/null | grep -E "drawtext|loudnorm|silencedetect|blackdetect" | head -n 6
 
       - name: Calistir
         id: run
