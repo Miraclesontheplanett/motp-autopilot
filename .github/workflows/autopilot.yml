@@ -10,7 +10,7 @@ on:
         required: false
         type: choice
         default: ""
-        options: ["", collect, plan, publish, moderate, metrics, weekly, heartbeat, audience]
+        options: ["", collect, plan, publish, moderate, metrics, weekly, heartbeat, audience, sample]
 
 concurrency:
   group: motp-state
@@ -50,6 +50,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           AI_PROVIDER: ${{ vars.AI_PROVIDER }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
@@ -64,6 +65,15 @@ jobs:
           INSIGHTS_TZ: ${{ vars.INSIGHTS_TZ || 'America/Los_Angeles' }}
         run: python -m motp "${{ github.event.inputs.job }}"
         continue-on-error: true
+
+      - name: Onizleme dosyalari
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: preview/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Durumu kaydet
         if: always()
