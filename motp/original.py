@@ -208,8 +208,7 @@ def delete_asset(asset_id):
 def weekly():
     if not config.PIXABAY_API_KEY:
         return 0
-    ideas = ai.complete_json(PLAN_SYS, "Recent performance:
-" + str(metrics.summary()))
+    ideas = ai.complete_json(PLAN_SYS, "Recent performance:\n" + str(metrics.summary()))
     ideas = [i for i in ideas if isinstance(i, dict) and i.get("lines")][:5]
     verdict = ai.complete_json(VERIFY_SYS, str([{"i": n, "lines": i["lines"], "narration": i.get("narration", "")} for n, i in enumerate(ideas)]))
     good = {int(v["i"]) for v in verdict if isinstance(v, dict) and v.get("ok") is True}
@@ -322,8 +321,7 @@ def sample():
         raise RuntimeError("PIXABAY_API_KEY bos: GitHub Secrets'a ekleyin ve autopilot.yml'de tanimli olsun")
     note = "AI fikri + dogrulama"
     try:
-        ideas = ai.complete_json(PLAN_SYS, "Recent performance:
-" + str(metrics.summary()))
+        ideas = ai.complete_json(PLAN_SYS, "Recent performance:\n" + str(metrics.summary()))
         ideas = [i for i in ideas if isinstance(i, dict) and i.get("lines")][:5]
         verdict = ai.complete_json(VERIFY_SYS, str([{"i": n, "lines": i["lines"], "narration": i.get("narration", "")} for n, i in enumerate(ideas)]))
         good = {int(v["i"]) for v in verdict if isinstance(v, dict) and v.get("ok") is True}
@@ -349,7 +347,6 @@ def sample():
                 f"question: {idea.get('question')}", f"hashtags: {idea.get('hashtags')}",
                 f"klip sayfasi (kontrol edin): {vid.get('pageURL')}", f"klip sahibi: {vid.get('user')}",
                 f"klip etiketleri: {vid.get('tags')}"]
-        (preview / "sample.txt").write_text("
-".join(info), encoding="utf-8")
+        (preview / "sample.txt").write_text("\n".join(info), encoding="utf-8")
         return f"sample ok ({note}): {vid.get('pageURL')}"
     raise RuntimeError("Pixabay'da uygun klip bulunamadi (konu/sure/cozunurluk/etiket filtreleri)")
