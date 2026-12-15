@@ -1,6 +1,6 @@
-"""Günlük/haftalık özgün içerik: Seri tabanlı AI fikir + bilgi doğrulama +
-konu uyumlu stok klip (Pixabay/Pexels) -> bulamazsa yapay zeka görsel üretimi +
-içeriğe uygun seslendirme (TTS) / doğa sesi / yapay zeka ses üretimi."""
+"""Günlük/haftalık özgün içerik: Performansa ve kitleye göre kendi özel serilerini türeten
+AI fikir motoru + bilgi doğrulama + konu uyumlu stok klip (Pixabay/Pexels) -> bulamazsa
+yapay zeka görsel üretimi + içeriğe uygun seslendirme (TTS) / doğa sesi / yapay zeka ses üretimi."""
 import base64
 import json
 import logging
@@ -26,62 +26,26 @@ FONTS = [
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 ]
 
-SERIES_CATALOG = {
-    "Myth or Fact?": {
-        "default_audio": "voiceover",
-        "angle": "Debunk or confirm a widespread wildlife myth with clear facts.",
-        "hints": ["ostrich", "chameleon", "bat", "bull", "lemming", "goldfish"],
-    },
-    "Spot It!": {
-        "default_audio": "ambient",
-        "angle": "Camouflage or hidden animal spot-the-subject moment with calm atmosphere.",
-        "hints": ["owl", "chameleon", "leaf insect", "snow leopard", "frog"],
-    },
-    "Animal Superpowers": {
-        "default_audio": "voiceover",
-        "angle": "Remarkable survival adaptation or biological superpower.",
-        "hints": ["octopus", "mantis shrimp", "arctic fox", "peregrine falcon", "cheetah"],
-    },
-    "Baby Animal Monday": {
-        "default_audio": "ambient",
-        "angle": "Young wildlife moment paired with gentle nature sound and warm facts.",
-        "hints": ["cub", "calf", "fawn", "chick", "pup"],
-    },
-    "Top 5": {
-        "default_audio": "voiceover",
-        "angle": "Ranked countdown or comparison across a clear wildlife theme.",
-        "hints": ["predators", "birds", "ocean animals", "fast animals", "insects"],
-    },
-    "Endangered Alert": {
-        "default_audio": "voiceover",
-        "angle": "Conservation status and how people can help protect a threatened species.",
-        "hints": ["sea turtle", "orangutan", "pangolin", "rhino", "snow leopard"],
-    },
-    "Wild Near You": {
-        "default_audio": "voiceover",
-        "angle": "Wildlife species native to North America or Europe that viewers might encounter.",
-        "hints": ["red fox", "barn owl", "deer", "wolf", "lynx"],
-    },
-    "Trending in Nature": {
-        "default_audio": "voiceover",
-        "angle": "Timely wildlife or nature story explained clearly and accurately.",
-        "hints": ["whale", "migration", "coral reef", "eagle", "wolves"],
-    },
-}
+# Yalnizca ilham/ornek niteligindedir; sistem bunlara bagli kalmadan kendi ozgun serilerini uretir.
+EXAMPLE_SERIES_SEEDS = [
+    "Myth or Fact?",
+    "Spot It!",
+    "Animal Superpowers",
+    "Baby Animal Monday",
+    "Top 5",
+    "Endangered Alert",
+    "Wild Near You",
+    "Trending in Nature",
+]
 
-SERIES_NAMES = list(SERIES_CATALOG.keys())
+AMBIENT_SERIES_KEYWORDS = (
+    "spot", "calm", "quiet", "peaceful", "stillness", "soundscape", "ambient",
+    "baby", "hatchling", "cub", "calf", "sleep", "drift", "soothing",
+)
 
-PLAN_SYS = """You plan daily original short-form content for the Instagram wildlife page @Miraclesontheplanett (US+Europe audience, English).
-Given recent performance data and a target series (or mix of series), propose 5 distinct ideas, varied in angle and audio style.
-Available series:
-- Myth or Fact?: Debunk or confirm common wildlife myths; sparks debate and comments.
-- Spot It!: Camouflage/hidden subject moment; increases watch time and completion.
-- Animal Superpowers: Surprising survival ability; high share/save value.
-- Baby Animal Monday: Young wildlife clip + short informative fact; great save rate and routine.
-- Top 5: Ranked countdown/comparison (e.g. fastest, most surprising traits).
-- Endangered Alert: Threatened species status and conservation/help context.
-- Wild Near You: Species found in the US & Europe; builds regional connection.
-- Trending in Nature: Timely wildlife/nature topic explained accurately.
+PLAN_SYS = """You are the creative director for the Instagram wildlife & nature page @Miraclesontheplanett (US+Europe audience, English).
+Given recent performance data, invent fresh, original series concepts about wildlife and nature tailored to this audience—do NOT feel bound to repeat any example series names; invent your own distinctive series titles and angles, evolving them over time based on what performs best.
+For today's batch, propose 5 distinct ideas across original series concepts, varied in angle and audio style.
 
 CRITICAL VISUAL-SUBJECT ALIGNMENT:
 The video clip MUST visually show the main subject mentioned in the on-screen lines, narration, and caption!
@@ -90,15 +54,15 @@ The video clip MUST visually show the main subject mentioned in the on-screen li
 
 AUDIO & CAPTION STRATEGY:
 Decide "audio_mode" for retention and saves:
-- "voiceover": spoken narration (35-55 words) for fact-heavy, Myth or Fact?, Animal Superpowers, Top 5, Endangered Alert, or Wild Near You ideas.
-- "ambient": natural soundscape (ocean/birds/wind/forest/rain) with NO spoken narration, paired with a richer informative "caption_body" below the post — ideal for Spot It!, Baby Animal Monday, or calm/scenic wildlife moments.
+- "voiceover": spoken narration (35-55 words) when fast-paced facts, comparisons, surprising adaptations, conservation stories, or explanations benefit from spoken voice.
+- "ambient": natural soundscape (ocean/birds/wind/forest/rain) with NO spoken narration, paired with a richer informative "caption_body" below the post — great for observation challenges, tranquil wildlife moments, or immersive nature scenes.
 - Provide a rich "sound_prompt" describing the exact natural audio atmosphere needed for the scene (e.g. "gentle ocean waves lapping on a rocky shore with soft sea breeze", "calm forest morning with distant birds and soft rustling leaves", "soft rain falling on lush jungle foliage").
 
 Only include facts you are highly confident are true and widely documented; no exact numbers unless certain; no medical/political claims.
 Return ONLY a JSON array of objects:
 {
   "title": str,
-  "series": str (one of the 8 series names),
+  "series": str (an original or evolving wildlife/nature series name, 2-4 words, plain text),
   "subject_keyword": str (core subject noun to verify in video tags, e.g. "dolphin", "turtle", "eagle", "octopus", "fox"),
   "search_query": str (stock video search, e.g. "dolphins swimming", "sea turtle underwater"),
   "visual_prompt": str (photographic wildlife/nature scene description for AI fallback if stock has no matching subject, no text/watermarks),
@@ -152,33 +116,49 @@ def captions_on():
         return True
 
 
-def _pick_series_for_today(c=None):
-    """Bugun icin henuz kullanilmamis ya da en az kullanilmis seriyi secer."""
-    recent_series = []
+def _recent_series_names(c=None, limit=14):
+    """Son uretilen ozgun iceriklerde gecen seri isimlerini dondurur."""
+    names = []
     try:
         conn = c or db.connect()
         rows = conn.execute(
             "SELECT reasoning FROM ai_scores WHERE candidate_id IN "
-            "(SELECT id FROM candidates WHERE kind='ORIGINAL' ORDER BY id DESC LIMIT 14)"
+            "(SELECT id FROM candidates WHERE kind='ORIGINAL' ORDER BY id DESC LIMIT ?)",
+            (limit,),
         ).fetchall()
         for r in rows:
-            txt = r["reasoning"] or ""
-            for s in SERIES_NAMES:
-                if s.lower() in txt.lower():
-                    recent_series.append(s)
+            txt = (r["reasoning"] or "").strip()
+            # Format: "<SeriesName> (<mode>, ...)"
+            if "(" in txt:
+                cand_series = txt.split("(", 1)[0].strip()
+                if cand_series and cand_series.lower() not in {"original verified"}:
+                    names.append(cand_series)
     except Exception:
         pass
-    unused = [s for s in SERIES_NAMES if s not in recent_series]
-    pool = unused or SERIES_NAMES
-    return random.choice(pool)
+    return names
 
 
-def _normalize_series(idea, fallback_series=None):
-    raw = str(idea.get("series") or "").strip()
-    for s in SERIES_NAMES:
-        if s.lower() == raw.lower():
-            return s
-    return fallback_series if fallback_series in SERIES_NAMES else "Animal Superpowers"
+def _pick_series_direction(c=None):
+    """Son kullanilan serilere bakarak yeni/farkli bir seri yonergesi uretir."""
+    recent = _recent_series_names(c=c, limit=14)
+    recent_low = {x.lower() for x in recent}
+    unused_seeds = [s for s in EXAMPLE_SERIES_SEEDS if s.lower() not in recent_low]
+    seed_hint = random.choice(unused_seeds) if unused_seeds else "Invent a brand-new original wildlife/nature series concept"
+    return recent, seed_hint
+
+
+def _clean_series_name(raw_series, fallback_title=""):
+    """AI tarafindan uretilen ozel seri adini temizler; bos gelirse baslik/konudan ozel bir seri adi turetir."""
+    s = _plain(_sanitize(raw_series or ""))
+    s = re.sub(r"^\[[^\]]+\]\s*", "", s).strip(" -–—:;")
+    if len(s) >= 2:
+        return s[:45]
+    title_clean = _plain(_sanitize(fallback_title or ""))
+    if title_clean:
+        words = [w for w in re.findall(r"[A-Za-z0-9']+", title_clean) if len(w) > 2][:3]
+        if words:
+            return " ".join(w.capitalize() for w in words)[:45]
+    return "Wild Chronicles"
 
 
 def _audio_mode(idea):
@@ -187,9 +167,9 @@ def _audio_mode(idea):
         return "ambient"
     if mode == "voiceover":
         return "voiceover"
-    series = _normalize_series(idea)
-    default_mode = SERIES_CATALOG.get(series, {}).get("default_audio", "voiceover")
-    if default_mode == "ambient":
+    series = _clean_series_name(idea.get("series"), idea.get("title"))
+    s_low = series.lower()
+    if any(k in s_low for k in AMBIENT_SERIES_KEYWORDS):
         return "ambient"
     q = f"{idea.get('title', '')} {idea.get('search_query', '')}".lower()
     ambient_hints = ("ocean", "wave", "sea", "waterfall", "rain", "forest", "bird", "sunset", "aurora", "whale", "turtle", "river")
@@ -210,7 +190,7 @@ def _narration(idea):
 
 def _build_post_caption(idea, mode):
     """Paylasim altina gelecek seri etiketli ve bilgilendirici aciklama metnini hazirlar."""
-    series = _normalize_series(idea)
+    series = _clean_series_name(idea.get("series"), idea.get("title"))
     title = _sanitize(idea.get("title") or "")
     body = _sanitize(idea.get("caption_body") or "")
     if not body:
@@ -323,7 +303,6 @@ def _prepare_ambient_audio(idea, tmp_dir, target_seconds=14.0):
     Dondurur: (wav_path, audio_source_label)."""
     query = (idea.get("ambient_query") or idea.get("search_query") or "nature ocean birds").strip()
     out_wav = tmp_dir / "ambient.wav"
-    # 1. Once Pixabay Audio uzerinde icerige uygun ses ara
     try:
         r = httpx.get(
             "https://pixabay.com/api/audio/",
@@ -352,7 +331,6 @@ def _prepare_ambient_audio(idea, tmp_dir, target_seconds=14.0):
     except Exception as e:
         log.info("Pixabay audio unavailable (%s), generating content-matched AI sound", type(e).__name__)
 
-    # 2. Stok ses yoksa veya uygun degilse icerige uygun AI ses uret
     return _generate_ai_ambient_wav(idea, out_wav, target_seconds=target_seconds)
 
 
@@ -653,19 +631,21 @@ def _build_visual_for_idea(idea, td_path, mode):
     return ai_meta, None, ai_mp4, "ai_generated"
 
 
-def _produce_batch(target_count=1, single_series=None):
-    """Belirtilen sayida (varsayilan 1 = gunluk 1 ozgun icerik) seri bazli özgün video uretir."""
+def _produce_batch(target_count=1):
+    """Belirtilen sayida (varsayilan 1 = gunluk 1 ozgun icerik) AI'in kendi ozel serilerini tureterek
+    ozgun video uretir."""
     if not config.PIXABAY_API_KEY and not getattr(config, "GEMINI_API_KEY", ""):
         return 0
-    series_focus = single_series or _pick_series_for_today()
+    recent_series, seed_hint = _pick_series_direction()
     prompt_user = (
-        f"Target series for today's lead idea: {series_focus}\n"
+        f"Recently used series (create fresh, distinct series concepts and avoid repeating these): {recent_series}\n"
+        f"Optional inspiration prompt: {seed_hint}\n"
         f"Recent performance:\n{metrics.summary()}"
     )
     ideas = ai.complete_json(PLAN_SYS, prompt_user)
     ideas = [i for i in ideas if isinstance(i, dict) and i.get("lines")][:5]
     for i in ideas:
-        i["series"] = _normalize_series(i, fallback_series=series_focus)
+        i["series"] = _clean_series_name(i.get("series"), i.get("title"))
 
     verdict = ai.complete_json(VERIFY_SYS, str([
         {
@@ -686,6 +666,8 @@ def _produce_batch(target_count=1, single_series=None):
         if n not in good:
             continue
         try:
+            series_name = _clean_series_name(idea.get("series"), idea.get("title"))
+            idea["series"] = series_name
             mode = _audio_mode(idea)
             narr = _narration(idea)
             post_caption = _build_post_caption(idea, mode)
@@ -714,7 +696,7 @@ def _produce_batch(target_count=1, single_series=None):
                 "VALUES('original',?,?,?,?,'ORIGINAL',?,?,'selected',?,?,?)",
                 (tag, vid.get("pageURL"), post_caption, url, credit, db.iso(), asset, db.iso(), 3.0))
             c.execute("INSERT INTO ai_scores(candidate_id,score,reasoning,hook,question,hashtags,story_text) VALUES(?,?,?,?,?,?,?)",
-                      (cur.lastrowid, 9.0, f"{idea['series']} ({mode}, {vsrc}, {asrc})", _plain(_sanitize(idea["lines"][0])),
+                      (cur.lastrowid, 9.0, f"{series_name} ({mode}, {vsrc}, {asrc})", _plain(_sanitize(idea["lines"][0])),
                        _sanitize(idea.get("question")) or "What do you think?", " ".join(_tags(idea.get("hashtags"))),
                        _sanitize(idea.get("story_text")) or post_caption[:140]))
         made += 1
@@ -744,38 +726,38 @@ def weekly():
     return made
 
 
-# Seri etiketli, herkesce bilinen yedek fikir havuzu.
+# Yedek fikirler (AI/dogrulama gecmediginde veya kesinti halinde kullanilir).
 FALLBACK_IDEAS = [
     {
         "title": "Do Octopuses Have Three Hearts?",
-        "series": "Animal Superpowers",
+        "series": "Deep Sea Oddities",
         "subject_keyword": "octopus",
         "visual_prompt": "Underwater documentary photo of an octopus resting on coral reef rocks in clear blue ocean water",
         "audio_mode": "voiceover",
         "ambient_query": "ocean underwater",
         "sound_prompt": "Calm underwater ocean current with gentle bubbles around a coral reef",
         "lines": [
-            "Animal Superpowers: 3 hearts",
+            "Deep Sea Oddities: 3 hearts",
             "Two pump blood to the gills",
             "One pumps it to the body",
             "Built for deep ocean survival",
         ],
         "narration": "Did you know octopuses actually have three hearts? Two of them pump blood directly to the gills, while the third heart circulates oxygen-rich blood to the rest of the body.",
         "caption_body": "Octopuses have three hearts working together in the deep sea. Two pump blood through the gills, while the third sends it across the body—and actually pauses while they swim.",
-        "question": "Which sea creature superpower amazes you most?",
+        "question": "Which sea creature adaptation amazes you most?",
         "hashtags": ["#octopus", "#oceanlife", "#didyouknow", "#wildlife", "#nature"],
-        "story_text": "Animal Superpowers: 3 hearts.",
+        "story_text": "Deep Sea Oddities: 3 hearts.",
     },
     {
         "title": "Sea Turtles Crossing Oceans",
-        "series": "Endangered Alert",
+        "series": "Ocean Wanderers",
         "subject_keyword": "turtle",
         "visual_prompt": "Photorealistic sea turtle gliding through sunlit turquoise ocean water above sandy seabed",
         "audio_mode": "ambient",
         "ambient_query": "ocean waves underwater",
         "sound_prompt": "Soothing underwater ocean swells and gentle coastal waves",
         "lines": [
-            "Endangered Alert: Sea turtles",
+            "Ocean Wanderers: Sea turtles",
             "Navigating vast ocean currents",
             "Guided by Earth's magnetic field",
             "Protecting nesting beaches matters",
@@ -788,14 +770,14 @@ FALLBACK_IDEAS = [
     },
     {
         "title": "Arctic Foxes Shifting Coats",
-        "series": "Wild Near You",
+        "series": "Survival Shifts",
         "subject_keyword": "fox",
         "visual_prompt": "Wild fox standing alert in crisp winter snow with soft natural daylight in northern wilderness",
         "audio_mode": "voiceover",
         "ambient_query": "winter wind snow",
         "sound_prompt": "Soft arctic breeze blowing across open snowfields",
         "lines": [
-            "Wild Near You: Seasonal foxes",
+            "Survival Shifts: Seasonal foxes",
             "Thick fur shifts with seasons",
             "White in snow, earthy in summer",
             "Built for subzero survival",
@@ -804,18 +786,18 @@ FALLBACK_IDEAS = [
         "caption_body": "Foxes adapt remarkably to seasonal shifts—with Arctic foxes turning white in winter snow and brown in summer tundra—while compact ears and dense fur help retain body heat.",
         "question": "Would you survive an Arctic winter?",
         "hashtags": ["#fox", "#wildlife", "#naturefacts", "#winter", "#animals"],
-        "story_text": "Seasonal coat shifts in the wild.",
+        "story_text": "Survival Shifts: Seasonal coats.",
     },
     {
         "title": "Eagles Riding Thermal Currents",
-        "series": "Spot It!",
+        "series": "Skyward Instincts",
         "subject_keyword": "eagle",
         "visual_prompt": "Wild eagle soaring high with wide wings spread against rocky mountain peaks and clear sky",
         "audio_mode": "ambient",
         "ambient_query": "mountain wind birds",
         "sound_prompt": "High mountain wind currents and distant bird calls in open sky",
         "lines": [
-            "Spot It! High above the peaks",
+            "Skyward Instincts: High peaks",
             "Riding invisible rising warm air",
             "Thermal currents lift them up",
             "Soaring with minimal effort",
@@ -824,18 +806,18 @@ FALLBACK_IDEAS = [
         "caption_body": "Instead of burning energy with constant wingbeats, raptors locate invisible columns of rising warm air called thermals, spiraling upward effortlessly to scan wide terrain below.",
         "question": "Can you spot every movement in the sky?",
         "hashtags": ["#eagle", "#birds", "#wildlife", "#nature", "#sky"],
-        "story_text": "Spot It! Soaring on warm thermals.",
+        "story_text": "Skyward Instincts: Thermal soaring.",
     },
     {
         "title": "Dolphin Signature Whistles",
-        "series": "Myth or Fact?",
+        "series": "Hidden Signals",
         "subject_keyword": "dolphin",
         "visual_prompt": "Wild dolphins swimming together just beneath clear blue ocean waves in morning sunlight",
         "audio_mode": "ambient",
         "ambient_query": "ocean waves dolphins",
         "sound_prompt": "Gentle rolling ocean waves and calm marine water movement",
         "lines": [
-            "Fact: Personal whistle names",
+            "Hidden Signals: Whistle names",
             "Dolphins use signature whistles",
             "Helping pods stay connected",
             "Across stretches of open water",
@@ -844,7 +826,7 @@ FALLBACK_IDEAS = [
         "caption_body": "It is a fact: dolphins develop unique signature whistles early in life that function much like names, helping pod members recognize and stay connected with one another in the wild.",
         "question": "What surprises you most about dolphins?",
         "hashtags": ["#dolphins", "#oceanlife", "#wildlife", "#didyouknow", "#nature"],
-        "story_text": "Fact: Signature dolphin whistles.",
+        "story_text": "Hidden Signals: Dolphin whistles.",
     },
 ]
 
@@ -854,16 +836,20 @@ def sample():
     Dosyalar 'preview' klasorune yazilir; workflow bunu 'preview' adli artifact olarak saklar."""
     if not config.PIXABAY_API_KEY and not getattr(config, "GEMINI_API_KEY", ""):
         raise RuntimeError("PIXABAY_API_KEY ve GEMINI_API_KEY bos: GitHub Secrets'a ekleyin")
-    selected_series = _pick_series_for_today()
-    note = f"AI fikri + dogrulama ({selected_series})"
+    recent_series, seed_hint = _pick_series_direction()
+    note = "AI ozel seri + dogrulama"
     try:
         ideas = ai.complete_json(
             PLAN_SYS,
-            f"Target series for today: {selected_series}\nRecent performance:\n{metrics.summary()}",
+            (
+                f"Recently used series (create fresh, distinct series concepts and avoid repeating these): {recent_series}\n"
+                f"Optional inspiration prompt: {seed_hint}\n"
+                f"Recent performance:\n{metrics.summary()}"
+            ),
         )
         ideas = [i for i in ideas if isinstance(i, dict) and i.get("lines")][:5]
         for i in ideas:
-            i["series"] = _normalize_series(i, fallback_series=selected_series)
+            i["series"] = _clean_series_name(i.get("series"), i.get("title"))
         verdict = ai.complete_json(VERIFY_SYS, str([
             {
                 "i": n,
@@ -881,11 +867,12 @@ def sample():
         ideas = []
     if not ideas:
         ideas = random.sample(FALLBACK_IDEAS, k=min(3, len(FALLBACK_IDEAS)))
-        note = f"YEDEK fikir ({selected_series})"
+        note = "YEDEK fikir (AI yok/dogrulama gecmedi)"
     preview = config.ROOT / "preview"
     preview.mkdir(parents=True, exist_ok=True)
     for idea in ideas:
-        idea["series"] = _normalize_series(idea, fallback_series=idea.get("series") or selected_series)
+        series_name = _clean_series_name(idea.get("series"), idea.get("title"))
+        idea["series"] = series_name
         mode = _audio_mode(idea)
         narr = _narration(idea)
         post_caption = _build_post_caption(idea, mode)
@@ -904,7 +891,7 @@ def sample():
         if vid.get("id") and not str(vid.get("id")).startswith("pexels:"):
             _mark_pixabay_used(vid.get("id"))
         info = [
-            f"seri: {idea.get('series')}",
+            f"seri: {series_name}",
             f"title: {idea.get('title')}",
             f"gorsel kaynagi: {vsrc}",
             f"ses kaynagi: {asrc}",
@@ -920,5 +907,5 @@ def sample():
             f"klip etiketleri: {vid.get('tags')}",
         ]
         (preview / "sample.txt").write_text("\n".join(info), encoding="utf-8")
-        return f"sample ok ({idea.get('series')} | {mode} | {vsrc} | {asrc}): {vid.get('pageURL')}"
+        return f"sample ok ({series_name} | {mode} | {vsrc} | {asrc}): {vid.get('pageURL')}"
     raise RuntimeError("Uygun klip veya gorsel uretilemedi")
