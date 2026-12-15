@@ -1,6 +1,6 @@
 """Günlük/haftalık özgün içerik: Performansa ve kitleye göre kendi özel serilerini türeten
-AI fikir motoru + bilgi doğrulama + konu uyumlu stok klip (Pixabay/Pexels) -> bulamazsa
-yapay zeka görsel üretimi + içeriğe uygun seslendirme (TTS) / doğa sesi / yapay zeka ses üretimi."""
+AI fikir motoru + bilgi doğrulama + anlatıya birebir uyumlu çok-sahnelli görsel üretimi
+(stok veya anlatı sahnelerine göre AI görsel) + gerçekçi seslendirme (TTS/Gemini) / doğa sesi."""
 import base64
 import json
 import logging
@@ -43,32 +43,44 @@ AMBIENT_SERIES_KEYWORDS = (
     "baby", "hatchling", "cub", "calf", "sleep", "drift", "soothing",
 )
 
+# Yemek/mutfak/pisirme alakasiz klip veya sahnelerini filtrelemek icin olumsuz kelimeler
+COOKING_NOISE_TOKENS = (
+    "cook", "cooking", "grill", "grilling", "pan", "skillet", "fry", "frying",
+    "boil", "boiling", "steam", "steaming", "recipe", "kitchen", "chef", "plate",
+    "dish", "food", "eat", "eating", "dinner", "meal", "restaurant", "garlic", "butter",
+)
+
 PLAN_SYS = """You are the creative director for the Instagram wildlife & nature page @Miraclesontheplanett (US+Europe audience, English).
 Given recent performance data, invent fresh, original series concepts about wildlife and nature tailored to this audience—do NOT feel bound to repeat any example series names; invent your own distinctive series titles and angles, evolving them over time based on what performs best.
 For today's batch, propose 5 distinct ideas across original series concepts, varied in angle and audio style.
 
-CRITICAL VISUAL-SUBJECT ALIGNMENT:
-The video clip MUST visually show the main subject mentioned in the on-screen lines, narration, and caption!
-- Choose a clear, searchable "subject_keyword" (single core noun like "dolphin", "turtle", "eagle", "octopus", "fox", "owl", "deer", "whale") and "search_query" that directly depicts it.
-- Provide a detailed "visual_prompt" (used only if stock footage cannot find a closely matching subject) describing a realistic, photographic nature scene in vertical 9:16 framing with no text or watermarks.
+CRITICAL VISUAL-SUBJECT & MULTI-SCENE ALIGNMENT:
+Every single visual scene in the video MUST match the exact wildlife subject, behavior, and facts told in the on-screen lines, narration, and caption! NEVER pick cooking, kitchen, food preparation, or unrelated clips.
+- Choose a clear, searchable "subject_keyword" (single core noun like "mantis shrimp", "dolphin", "turtle", "eagle", "octopus", "fox", "owl", "deer", "whale") and "search_query" that directly depicts the real wildlife subject in nature.
+- Provide "scenes": a list of 3 distinct, sequential visual scene descriptions (each with "search_query" and "visual_prompt") that illustrate the progression of the narration/lines (e.g., Scene 1: subject in habitat / close-up; Scene 2: specific action, adaptation, or behavior described in the narration; Scene 3: environmental impact or natural outcome). Each "visual_prompt" must describe a realistic documentary nature scene in vertical 9:16 framing with zero text, captions, or watermarks.
 
 AUDIO & CAPTION STRATEGY:
 Decide "audio_mode" for retention and saves:
-- "voiceover": spoken narration (35-55 words) when fast-paced facts, comparisons, surprising adaptations, conservation stories, or explanations benefit from spoken voice.
+- "voiceover": spoken narration (35-55 words) when fast-paced facts, comparisons, surprising adaptations, conservation stories, or explanations benefit from spoken voice. Write "narration" in a natural, conversational, documentary-host style with short sentences, commas/pauses, and natural pacing (avoid robotic tongue-twisters or overly stiff phrasing).
 - "ambient": natural soundscape (ocean/birds/wind/forest/rain) with NO spoken narration, paired with a richer informative "caption_body" below the post — great for observation challenges, tranquil wildlife moments, or immersive nature scenes.
-- Provide a rich "sound_prompt" describing the exact natural audio atmosphere needed for the scene (e.g. "gentle ocean waves lapping on a rocky shore with soft sea breeze", "calm forest morning with distant birds and soft rustling leaves", "soft rain falling on lush jungle foliage").
+- Provide a rich "sound_prompt" describing the exact natural audio atmosphere needed for the scene.
 
 Only include facts you are highly confident are true and widely documented; no exact numbers unless certain; no medical/political claims.
 Return ONLY a JSON array of objects:
 {
   "title": str,
   "series": str (an original or evolving wildlife/nature series name, 2-4 words, plain text),
-  "subject_keyword": str (core subject noun to verify in video tags, e.g. "dolphin", "turtle", "eagle", "octopus", "fox"),
-  "search_query": str (stock video search, e.g. "dolphins swimming", "sea turtle underwater"),
-  "visual_prompt": str (photographic wildlife/nature scene description for AI fallback if stock has no matching subject, no text/watermarks),
+  "subject_keyword": str (core subject noun to verify in video tags),
+  "search_query": str (stock video search for the primary subject in nature),
+  "visual_prompt": str (photographic wildlife/nature scene description for AI fallback, no text/watermarks),
+  "scenes": [
+    {"search_query": str, "visual_prompt": str},
+    {"search_query": str, "visual_prompt": str},
+    {"search_query": str, "visual_prompt": str}
+  ],
   "audio_mode": "voiceover" | "ambient",
-  "ambient_query": str (e.g. "ocean waves", "forest birds", "wind nature", "rain jungle"),
-  "sound_prompt": str (detailed natural soundscape description tailored to the visual scene),
+  "ambient_query": str,
+  "sound_prompt": str,
   "lines": [3-4 short on-screen lines, each <=60 chars, first line is a curiosity hook, plain text, NO emojis],
   "narration": str (if voiceover: 35-55 word natural spoken English voiceover script; if ambient: empty string ""),
   "caption_body": str (2-4 engaging, informative sentences for the Instagram post description/caption, plain text, no hashtags),
@@ -78,9 +90,9 @@ Return ONLY a JSON array of objects:
 }."""
 
 VERIFY_SYS = """You are a strict fact-checker and visual-consistency reviewer for wildlife claims.
-Input: JSON array of ideas with series, subject_keyword, on-screen lines, narration script, and caption_body.
+Input: JSON array of ideas with series, subject_keyword, scenes, on-screen lines, narration script, and caption_body.
 For each index return {"i": int, "ok": bool, "reason": str}.
-ok=false if any claim is wrong, misleading, exaggerated, or not well-documented, OR if lines/narration/caption make specific animal claims not tied to subject_keyword. Return ONLY a JSON array."""
+ok=false if any claim is wrong, misleading, exaggerated, or not well-documented, if scenes/queries mention cooking/food/kitchen, OR if lines/narration/caption make specific animal claims not tied to subject_keyword. Return ONLY a JSON array."""
 
 
 def _font():
@@ -128,7 +140,6 @@ def _recent_series_names(c=None, limit=14):
         ).fetchall()
         for r in rows:
             txt = (r["reasoning"] or "").strip()
-            # Format: "<SeriesName> (<mode>, ...)"
             if "(" in txt:
                 cand_series = txt.split("(", 1)[0].strip()
                 if cand_series and cand_series.lower() not in {"original verified"}:
@@ -334,6 +345,86 @@ def _prepare_ambient_audio(idea, tmp_dir, target_seconds=14.0):
     return _generate_ai_ambient_wav(idea, out_wav, target_seconds=target_seconds)
 
 
+def _humanize_voice_wav(wav_path, tmp_dir):
+    """Mevcut TTS ciktisina dogal nefes/akicilik ve sicak belgesel tonu kazandirir."""
+    wav_p = Path(wav_path)
+    if not wav_p.exists():
+        return wav_p, "tts"
+    polished = Path(tmp_dir) / "voice_natural.wav"
+    # Hafif hiz (1.03x -> 1/1.03 asetrate) ve dogal belgesel eq + kompresyon
+    af = (
+        "highpass=f=75,"
+        "equalizer=f=180:width_type=o:width=1.5:g=1.8,"
+        "equalizer=f=3200:width_type=o:width=1.5:g=-1.5,"
+        "acompressor=threshold=-18dB:ratio=2.5:attack=12:release=140,"
+        "loudnorm=I=-16:TP=-1.5:LRA=11"
+    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(wav_p), "-af", af, "-ar", "44100", "-ac", "2", str(polished)],
+            check=True,
+            timeout=60,
+        )
+        if polished.exists() and polished.stat().st_size > 0:
+            return polished, "tts_natural"
+    except Exception as e:
+        log.info("Voice polish skipped (%s), using raw TTS wav", type(e).__name__)
+    return wav_p, "tts"
+
+
+def _prepare_voiceover_audio(narration, tmp_dir):
+    """Konusma metni icin once daha dogal/gercekci ses uretmeyi dener (varsa Gemini audio),
+    yoksa veya basarisiz olursa tts.speak + dogal tonlama isleminden gecirir."""
+    out_wav = tmp_dir / "voice.wav"
+    api_key = getattr(config, "GEMINI_API_KEY", "") or ""
+    if api_key:
+        try:
+            endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+            r = httpx.post(
+                f"{endpoint}?key={api_key}",
+                json={
+                    "contents": [{
+                        "parts": [{
+                            "text": (
+                                "Read the following wildlife documentary script in a calm, warm, natural human narrator voice "
+                                "with natural pacing and clear articulation (no robotic monotone, no exaggerated hype): "
+                                f"{narration}"
+                            )
+                        }]
+                    }],
+                    "generationConfig": {"responseModalities": ["AUDIO"]},
+                },
+                timeout=60,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                for cand in data.get("candidates", []):
+                    for part in (cand.get("content") or {}).get("parts", []):
+                        inline = part.get("inlineData") or part.get("inline_data")
+                        if isinstance(inline, dict) and inline.get("data"):
+                            raw_bytes = base64.b64decode(inline["data"])
+                            raw_in = Path(tmp_dir) / "gemini_voice.bin"
+                            raw_in.write_bytes(raw_bytes)
+                            subprocess.run(
+                                [
+                                    "ffmpeg", "-y", "-v", "error",
+                                    "-i", str(raw_in),
+                                    "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                                    "-ar", "44100", "-ac", "2",
+                                    str(out_wav),
+                                ],
+                                check=True,
+                                timeout=60,
+                            )
+                            if out_wav.exists() and out_wav.stat().st_size > 0:
+                                return out_wav, "gemini_voice"
+        except Exception as e:
+            log.info("Gemini natural voice unavailable (%s), falling back to tts.speak", type(e).__name__)
+
+    tts.speak(narration, out_wav)
+    return _humanize_voice_wav(out_wav, tmp_dir)
+
+
 AI_TAGS = {"ai generated", "ai-generated", "aigenerated", "artificial intelligence", "midjourney", "generated", "ai"}
 MAX_CLIP_BYTES = 200 * 1024 * 1024
 
@@ -356,6 +447,14 @@ def _mark_pixabay_used(vid_id):
     db.kv_set("used_pixabay_ids", json.dumps(trimmed))
 
 
+def _is_cooking_noise(text):
+    low = (text or "").lower()
+    tokens = set(re.findall(r"[a-z]+", low))
+    if tokens & set(COOKING_NOISE_TOKENS):
+        return True
+    return any(k in low for k in ("shrimp scampi", "garlic butter", "fried shrimp", "cooking shrimp"))
+
+
 def _tag_matches_subject(tags_str, subject_stem):
     if not subject_stem:
         return True
@@ -365,7 +464,7 @@ def _tag_matches_subject(tags_str, subject_stem):
 def _pexels_search(query, subj_stem, blocked, min_h=720):
     """Pexels API anahtari varsa once konuyla uyumlu klip arar."""
     api_key = getattr(config, "PEXELS_API_KEY", "") or ""
-    if not api_key:
+    if not api_key or _is_cooking_noise(query):
         return None, None, None
     try:
         r = httpx.get(
@@ -381,9 +480,11 @@ def _pexels_search(query, subj_stem, blocked, min_h=720):
             if not vid_id or int(vid_id) in blocked:
                 continue
             dur = v.get("duration") or 0
-            if not (8 <= dur <= 60):
+            if not (6 <= dur <= 60):
                 continue
             url_slug = str(v.get("url") or "").lower()
+            if _is_cooking_noise(url_slug):
+                continue
             if subj_stem and subj_stem not in url_slug:
                 continue
             files = [
@@ -410,6 +511,8 @@ def _pexels_search(query, subj_stem, blocked, min_h=720):
 def _pixabay_search(query, skip_ids=None, subject_keyword=None):
     """Stok videolardan (Pixabay + varsa Pexels) konuyla eslesen klip arar.
     Dondurur: (hit, indirme_adresi, matched_strict_subject)."""
+    if _is_cooking_noise(query):
+        return None, None, False
     blocked = set(skip_ids or ()) | _used_pixabay_ids()
     subj_clean = re.sub(r"[^a-z]", "", (subject_keyword or "").lower())
     subj_stem = subj_clean.rstrip("s") if len(subj_clean) > 3 else subj_clean
@@ -433,9 +536,11 @@ def _pixabay_search(query, skip_ids=None, subject_keyword=None):
             vid_id = v.get("id")
             if vid_id in blocked:
                 continue
-            if not (8 <= (v.get("duration") or 0) <= 60):
+            if not (6 <= (v.get("duration") or 0) <= 60):
                 continue
             tags_str = (v.get("tags") or "").lower()
+            if _is_cooking_noise(tags_str):
+                continue
             tags = {t.strip() for t in tags_str.split(",")}
             if tags & AI_TAGS:
                 continue
@@ -470,21 +575,17 @@ def _pixabay_search(query, skip_ids=None, subject_keyword=None):
     return None, None, False
 
 
-def _generate_ai_scene_mp4(idea, out_mp4, duration_sec=14.0):
-    """Stok havuzda alakali klip bulunamadiginda Gemini ile 9:16 gorsel uretip
-    yumusak kamera hareketiyle (.mp4) videoya cevirir."""
+def _generate_ai_scene_mp4(scene_desc, subject, out_mp4, duration_sec=5.0, motion_seed=0):
+    """Verilen sahne tarifine gore 9:16 gercekci doga gorseli uretip hareketli sahne (.mp4) olusturur."""
     api_key = getattr(config, "GEMINI_API_KEY", "") or ""
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY eksik; AI gorsel uretilemiyor")
 
-    subject = _sanitize(idea.get("subject_keyword") or idea.get("title") or "wildlife")
-    scene_desc = _sanitize(
-        idea.get("visual_prompt")
-        or f"Realistic nature photography of {subject} in its natural habitat, soft natural light, crisp detail, no text, no watermark"
-    )
+    clean_desc = _sanitize(scene_desc)
     prompt = (
-        f"Generate a vertical 9:16 photorealistic wildlife photograph: {scene_desc}. "
-        "Natural documentary photography style, sharp focus on the main subject, clean composition, zero text or logos."
+        f"Generate a vertical 9:16 photorealistic wildlife photograph: {clean_desc}. "
+        "Authentic natural history documentary photography, realistic environment, sharp focus on the subject, "
+        "no cooking, no food, no kitchen, no text, no captions, no watermarks."
     )
 
     img_bytes = None
@@ -515,9 +616,10 @@ def _generate_ai_scene_mp4(idea, out_mp4, duration_sec=14.0):
         img_path = Path(td) / "ai_scene.png"
         img_path.write_bytes(img_bytes)
         fps = 25
+        phase = motion_seed * 1.15
         vf = (
             f"scale=1280:2276:force_original_aspect_ratio=increase,"
-            f"crop=1080:1920:x='(iw-1080)*(0.5+0.3*sin(n/{fps}*0.25))':y='(ih-1920)*(0.5+0.25*cos(n/{fps}*0.2))',"
+            f"crop=1080:1920:x='(iw-1080)*(0.5+0.28*sin(n/{fps}*0.25+{phase:.2f}))':y='(ih-1920)*(0.5+0.22*cos(n/{fps}*0.22+{phase:.2f}))',"
             f"fps={fps},format=yuv420p"
         )
         subprocess.run(
@@ -534,33 +636,99 @@ def _generate_ai_scene_mp4(idea, out_mp4, duration_sec=14.0):
             timeout=300,
         )
 
-    meta = {
+    return {
         "id": None,
-        "pageURL": "AI Generated Visual (Gemini)",
+        "pageURL": "AI Generated Multi-Scene Visual (Gemini)",
         "user": "AI Generated",
-        "tags": f"ai generated, {subject.lower()}",
+        "tags": f"ai generated, {(subject or 'wildlife').lower()}",
     }
-    return meta
+
+
+def _extract_scene_specs(idea):
+    """Fikir icinden anlatinin adimlarini gosteren 3 farkli sahne tanimi cikarir."""
+    subject = _sanitize(idea.get("subject_keyword") or idea.get("title") or "wildlife")
+    narration = _sanitize(idea.get("narration") or idea.get("caption_body") or "")
+    base_prompt = _sanitize(
+        idea.get("visual_prompt")
+        or f"Realistic nature documentary shot of {subject} in its natural wild habitat, soft natural light"
+    )
+    raw_scenes = idea.get("scenes")
+    specs = []
+    if isinstance(raw_scenes, list):
+        for sc in raw_scenes[:3]:
+            if isinstance(sc, dict):
+                sq = _sanitize(sc.get("search_query") or idea.get("search_query") or subject)
+                vp = _sanitize(sc.get("visual_prompt") or "")
+                if sq or vp:
+                    specs.append({
+                        "search_query": sq,
+                        "visual_prompt": vp or f"{base_prompt}, depicting {narration[:120] if narration else sq}",
+                    })
+    default_angles = [
+        ("natural wild habitat close-up", f"Close-up natural documentary photograph of {subject} in its real wild habitat, authentic behavior, no text or food"),
+        ("active behavior and adaptation", f"Action and behavioral moment of {subject} in the wild illustrating: {narration[:140] if narration else subject}, realistic documentary photo, no text"),
+        ("wider natural environment context", f"Wide environmental documentary view of {subject} within its natural ecosystem and habitat, natural lighting, no text"),
+    ]
+    idx = len(specs)
+    while len(specs) < 3:
+        lbl, p_txt = default_angles[idx % len(default_angles)]
+        q_txt = f"{subject} {lbl}".strip() if idx > 0 else _sanitize(idea.get("search_query") or subject)
+        specs.append({"search_query": q_txt, "visual_prompt": p_txt})
+        idx += 1
+    return specs[:3], subject
+
+
+def _stitch_scene_clips(clip_paths, out_mp4, per_scene_sec=5.0):
+    """Farkli sahne kliplerini 1080x1920 dikey formatta sirayla birlestirir."""
+    with tempfile.TemporaryDirectory() as td:
+        norm_files = []
+        for idx, cp in enumerate(clip_paths):
+            np = Path(td) / f"norm_{idx}.mp4"
+            vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=25,format=yuv420p"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-stream_loop", "-1", "-i", str(cp),
+                    "-t", f"{per_scene_sec:.2f}",
+                    "-vf", vf,
+                    "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                    str(np),
+                ],
+                check=True,
+                timeout=300,
+            )
+            norm_files.append(np)
+        concat_list = Path(td) / "scenes.txt"
+        concat_list.write_text("\n".join(f"file '{p}'" for p in norm_files), encoding="utf-8")
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-c:v", "copy", "-movflags", "+faststart",
+                str(out_mp4),
+            ],
+            check=True,
+            timeout=300,
+        )
 
 
 def render(lines, src_url, out, narration=None, ambient_idea=None, prebuilt_video=None):
     """1080x1920 dikey video.
-    Dondurur: audio_source_label ('tts', 'stock:PixabayAudio', 'ai_audio', 'ai_soundscape', veya 'none').
+    Dondurur: audio_source_label ('gemini_voice', 'tts_natural', 'tts', 'stock:PixabayAudio', 'ai_audio', 'ai_soundscape', veya 'none').
     """
     font = _font()
     tmp = Path(out).parent
-    raw = Path(prebuilt_video) if prebuilt_video else media.download(src_url, tmp)
     lines = [x for x in (_plain(l)[:60] for l in lines) if x]
     wav = None
     audio_src = "none"
     if narration:
-        wav = tmp / "voice.wav"
-        tts.speak(narration, wav)
+        wav, audio_src = _prepare_voiceover_audio(narration, tmp)
         total = min(max(tts.duration(wav) + 1.0, 8.0), 55.0)
-        audio_src = "tts"
     else:
         total = min(max(3.8 * max(len(lines), 3), 10.0), 18.0)
         wav, audio_src = _prepare_ambient_audio(ambient_idea or {}, tmp, target_seconds=total)
+
+    raw = Path(prebuilt_video) if prebuilt_video else media.download(src_url, tmp)
 
     filt = ["scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"]
     if captions_on() and lines and _has_drawtext():
@@ -618,22 +786,75 @@ def delete_asset(asset_id):
 
 
 def _build_visual_for_idea(idea, td_path, mode):
-    """Once stok videoda konuyla eslesen klip arar; bulamazsa AI ile sahne uretir.
+    """Anlatidaki her sahne icin once konuyla eslesen stok klip arar; bulamazsa
+    anlatiya birebir uygun AI sahnesi uretir ve 3 farkli sahneyi tek videoda birlestirir.
     Dondurur: (vid_meta, link_or_none, prebuilt_mp4_or_none, visual_source_label)."""
-    vid, link, matched = _pixabay_search(idea["search_query"], subject_keyword=idea.get("subject_keyword"))
-    if matched and link:
-        src_name = "Pexels" if str(vid.get("id", "")).startswith("pexels:") else "Pixabay"
-        return vid, link, None, f"stock:{src_name}"
+    scene_specs, subject = _extract_scene_specs(idea)
+    per_scene_sec = 5.6 if mode == "voiceover" else 4.8
+    used_stock_ids = set()
+    clip_paths = []
+    sources_used = []
+    primary_meta = None
 
-    ai_mp4 = Path(td_path) / "ai_scene.mp4"
-    dur = 16.0 if mode == "voiceover" else 14.0
-    ai_meta = _generate_ai_scene_mp4(idea, ai_mp4, duration_sec=dur)
-    return ai_meta, None, ai_mp4, "ai_generated"
+    for idx, sc in enumerate(scene_specs):
+        vid, link, matched = _pixabay_search(
+            sc["search_query"],
+            skip_ids=used_stock_ids,
+            subject_keyword=subject,
+        )
+        if matched and link:
+            vid_id = vid.get("id")
+            if vid_id and not str(vid_id).startswith("pexels:"):
+                used_stock_ids.add(vid_id)
+                _mark_pixabay_used(vid_id)
+            downloaded = media.download(link, Path(td_path))
+            clip_paths.append(downloaded)
+            src_name = "Pexels" if str(vid_id or "").startswith("pexels:") else "Pixabay"
+            sources_used.append(f"stock:{src_name}")
+            if primary_meta is None:
+                primary_meta = vid
+        else:
+            ai_clip = Path(td_path) / f"ai_scene_{idx}.mp4"
+            ai_meta = _generate_ai_scene_mp4(
+                sc["visual_prompt"],
+                subject,
+                ai_clip,
+                duration_sec=per_scene_sec,
+                motion_seed=idx,
+            )
+            clip_paths.append(ai_clip)
+            sources_used.append("ai_scene")
+            if primary_meta is None:
+                primary_meta = ai_meta
+
+    stitched_mp4 = Path(td_path) / "multiscene.mp4"
+    _stitch_scene_clips(clip_paths, stitched_mp4, per_scene_sec=per_scene_sec)
+
+    unique_srcs = list(dict.fromkeys(sources_used))
+    if unique_srcs == ["ai_scene"]:
+        vsrc = "ai_generated_multiscene"
+    elif "ai_scene" in unique_srcs:
+        vsrc = "mixed_multiscene"
+    else:
+        vsrc = f"{unique_srcs[0]}_multiscene"
+
+    meta = primary_meta or {
+        "id": None,
+        "pageURL": "Multi-Scene Wildlife Visuals",
+        "user": "Wildlife Visual Pipeline",
+        "tags": subject.lower(),
+    }
+    if len(unique_srcs) > 1 or unique_srcs == ["ai_scene"]:
+        meta = {
+            **meta,
+            "pageURL": f"{meta.get('pageURL') or 'Wildlife Pipeline'} (3-scene story)",
+        }
+    return meta, None, stitched_mp4, vsrc
 
 
 def _produce_batch(target_count=1):
     """Belirtilen sayida (varsayilan 1 = gunluk 1 ozgun icerik) AI'in kendi ozel serilerini tureterek
-    ozgun video uretir."""
+    anlatiya uyumlu cok sahneli ozgun video uretir."""
     if not config.PIXABAY_API_KEY and not getattr(config, "GEMINI_API_KEY", ""):
         return 0
     recent_series, seed_hint = _pick_series_direction()
@@ -652,6 +873,7 @@ def _produce_batch(target_count=1):
             "i": n,
             "series": i["series"],
             "subject_keyword": i.get("subject_keyword", ""),
+            "scenes": i.get("scenes", []),
             "lines": i["lines"],
             "narration": i.get("narration", ""),
             "caption_body": i.get("caption_body", ""),
@@ -687,9 +909,7 @@ def _produce_batch(target_count=1):
         except Exception as e:
             log.warning("original %s failed: %s", n, type(e).__name__)
             continue
-        if vid.get("id") and not str(vid.get("id")).startswith("pexels:"):
-            _mark_pixabay_used(vid.get("id"))
-        credit = "AI Generated Scene" if vsrc == "ai_generated" else f"Footage by {vid.get('user') or 'Creator'} / {vsrc.split(':', 1)[1]}"
+        credit = "AI Generated Multi-Scene" if "ai_generated" in vsrc else f"Footage by {vid.get('user') or 'Creator'} ({vsrc})"
         with db.connect() as c:
             cur = c.execute(
                 "INSERT INTO candidates(source_handle,media_id,permalink,caption,media_url,kind,credit,ts,status,asset_id,created_at,ratio) "
@@ -733,6 +953,11 @@ FALLBACK_IDEAS = [
         "series": "Deep Sea Oddities",
         "subject_keyword": "octopus",
         "visual_prompt": "Underwater documentary photo of an octopus resting on coral reef rocks in clear blue ocean water",
+        "scenes": [
+            {"search_query": "octopus underwater reef", "visual_prompt": "Close-up wildlife documentary shot of a wild octopus resting on a colorful coral reef in clear blue ocean water, no text or food"},
+            {"search_query": "octopus swimming ocean", "visual_prompt": "Underwater nature scene showing an octopus gliding smoothly over rocky seabed and sea plants, natural lighting, no text"},
+            {"search_query": "coral reef ocean underwater", "visual_prompt": "Wide underwater documentary view of a vibrant coral reef ecosystem supporting marine life, natural daylight, no text"},
+        ],
         "audio_mode": "voiceover",
         "ambient_query": "ocean underwater",
         "sound_prompt": "Calm underwater ocean current with gentle bubbles around a coral reef",
@@ -753,6 +978,11 @@ FALLBACK_IDEAS = [
         "series": "Ocean Wanderers",
         "subject_keyword": "turtle",
         "visual_prompt": "Photorealistic sea turtle gliding through sunlit turquoise ocean water above sandy seabed",
+        "scenes": [
+            {"search_query": "sea turtle swimming underwater", "visual_prompt": "Underwater documentary shot of a wild sea turtle gliding gracefully through sunlit turquoise ocean water, no text"},
+            {"search_query": "ocean waves sandy beach", "visual_prompt": "Natural coastal ocean swells rolling gently toward a sandy turtle nesting shore in morning light, no text"},
+            {"search_query": "deep blue ocean water", "visual_prompt": "Expansive open ocean current in clear blue water where migratory marine species travel, natural lighting, no text"},
+        ],
         "audio_mode": "ambient",
         "ambient_query": "ocean waves underwater",
         "sound_prompt": "Soothing underwater ocean swells and gentle coastal waves",
@@ -773,6 +1003,11 @@ FALLBACK_IDEAS = [
         "series": "Survival Shifts",
         "subject_keyword": "fox",
         "visual_prompt": "Wild fox standing alert in crisp winter snow with soft natural daylight in northern wilderness",
+        "scenes": [
+            {"search_query": "fox winter snow wildlife", "visual_prompt": "Wildlife documentary photo of a wild fox with thick winter coat standing alert in crisp snow, natural daylight, no text"},
+            {"search_query": "fox forest wildlife", "visual_prompt": "Wild fox moving through a natural woodland habitat during seasonal transition, authentic nature photography, no text"},
+            {"search_query": "snowy wilderness landscape", "visual_prompt": "Wide northern winter landscape with snow-covered terrain and cold crisp air, natural light, no text"},
+        ],
         "audio_mode": "voiceover",
         "ambient_query": "winter wind snow",
         "sound_prompt": "Soft arctic breeze blowing across open snowfields",
@@ -793,6 +1028,11 @@ FALLBACK_IDEAS = [
         "series": "Skyward Instincts",
         "subject_keyword": "eagle",
         "visual_prompt": "Wild eagle soaring high with wide wings spread against rocky mountain peaks and clear sky",
+        "scenes": [
+            {"search_query": "eagle flying sky", "visual_prompt": "Wildlife documentary shot of a wild eagle soaring high with wide wings spread against clear sky, no text"},
+            {"search_query": "hawk bird of prey flight", "visual_prompt": "Bird of prey gliding smoothly on rising air currents above rocky ridges, natural light, no text"},
+            {"search_query": "rocky mountain peaks sky", "visual_prompt": "Wide mountain ridge and sky landscape where thermal updrafts form over sunlit cliffs, no text"},
+        ],
         "audio_mode": "ambient",
         "ambient_query": "mountain wind birds",
         "sound_prompt": "High mountain wind currents and distant bird calls in open sky",
@@ -813,6 +1053,11 @@ FALLBACK_IDEAS = [
         "series": "Hidden Signals",
         "subject_keyword": "dolphin",
         "visual_prompt": "Wild dolphins swimming together just beneath clear blue ocean waves in morning sunlight",
+        "scenes": [
+            {"search_query": "dolphins swimming ocean", "visual_prompt": "Underwater wildlife shot of wild dolphins swimming together in clear blue ocean water, morning sunlight, no text"},
+            {"search_query": "dolphin pod underwater", "visual_prompt": "Close view of dolphins moving together as a pod beneath gentle ocean waves, natural light, no text"},
+            {"search_query": "open ocean waves sunlight", "visual_prompt": "Wide view of calm blue ocean swells with sunlight filtering through the water surface, no text"},
+        ],
         "audio_mode": "ambient",
         "ambient_query": "ocean waves dolphins",
         "sound_prompt": "Gentle rolling ocean waves and calm marine water movement",
@@ -855,6 +1100,7 @@ def sample():
                 "i": n,
                 "series": i["series"],
                 "subject_keyword": i.get("subject_keyword", ""),
+                "scenes": i.get("scenes", []),
                 "lines": i["lines"],
                 "narration": i.get("narration", ""),
                 "caption_body": i.get("caption_body", ""),
@@ -888,8 +1134,6 @@ def sample():
                 prebuilt_video=prebuilt_mp4,
             )
             shutil.copy(out, preview / "sample.mp4")
-        if vid.get("id") and not str(vid.get("id")).startswith("pexels:"):
-            _mark_pixabay_used(vid.get("id"))
         info = [
             f"seri: {series_name}",
             f"title: {idea.get('title')}",
