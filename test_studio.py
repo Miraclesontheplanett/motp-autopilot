@@ -29,7 +29,8 @@ SCRIPT = {
     "hashtags": ["snowleopard", "bigcats", "wildlife", "nature", "mountains", "animalfacts"],
     "story_text": "The cat that cannot roar",
 }
-SOURCE = {"title": "Snow leopard", "text": "x" * 400, "url": "https://en.wikipedia.org/wiki/Snow_leopard"}
+SCRIPT["evidence"] = ["the snow leopard cannot roar", "chuffs mews and growls", "tail works like a scarf", "balance on steep slopes", "rarely seen in the wild"]
+SOURCE = {"title": "Snow leopard", "text": "Notes: the snow leopard cannot roar. It chuffs mews and growls. Its tail works like a scarf. It uses it to balance on steep slopes. It is rarely seen in the wild. " * 2, "url": "https://en.wikipedia.org/wiki/Snow_leopard"}
 
 
 def _clip(path, color):
