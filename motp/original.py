@@ -26,6 +26,7 @@ FONTS = [
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 ]
 W, H = 1080, 1920
+MUSIC_DIR = config.ROOT / "assets" / "music"
 LEAD = 0.30   # ses baslamadan once kisa bosluk (sn)
 TAIL = 0.80   # son cumleden sonra sessizlik (sn)
 
@@ -292,6 +293,40 @@ def _scene_clip(src, dur, out):
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", str(out)], timeout=300)
 
 
+def _music_track(total):
+    """assets/music/ icindeki parcalardan (son 3'te kullanilmayan) birini secer. Yoksa (None, '')."""
+    import random
+    tracks = sorted([p for p in MUSIC_DIR.glob("*") if p.suffix.lower() in (".mp3", ".wav", ".m4a", ".ogg")]) if MUSIC_DIR.exists() else []
+    if not tracks:
+        return None, ""
+    recent = _kv_list("recent_music")
+    pool = [t for t in tracks if t.name not in recent[-3:]] or tracks
+    t = random.choice(pool)
+    db.kv_set("recent_music", json.dumps((recent + [t.name])[-6:]))
+    credit = ""
+    cf = MUSIC_DIR / "credits.txt"
+    if cf.exists():
+        for line in cf.read_text(encoding="utf-8").splitlines():
+            if "=" in line and line.split("=", 1)[0].strip() == t.name:
+                credit = line.split("=", 1)[1].strip()
+    return t, credit
+
+
+def _info_card(title, dur, out):
+    """Klip bulunamayan sahne icin kodla cizilen hareketli kart: tur adi + buyuyen cizgi (altyaziyi yinelemez)."""
+    font = _font()
+    fp = f":fontfile={font}" if font else ""
+    d = Path(out).parent
+    name = d / "card_title.txt"
+    name.write_text("\n".join(chunk_words(title.upper(), max_line=14, max_lines=3)), encoding="utf-8")
+    vf = (f"drawbox=x=(iw-iw*0.5)/2:y=ih*0.27:w=iw*0.5*min(1\\,t/0.8):h=6:color=0xFFD84D@0.95:t=fill,"
+          f"drawtext=textfile={name}{fp}:expansion=none:fontsize=96:fontcolor=white:line_spacing=16:x=(w-text_w)/2:y=h*0.31:"
+          f"alpha='min(1,t/0.6)',"
+          f"drawbox=x=0:y=ih-14:w=iw*t/{dur:.2f}:h=14:color=0xFFD84D@0.95:t=fill")
+    _run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c=0x0f2a22:s={W}x{H}:r=30:d={dur:.2f}",
+          "-vf", vf + ",format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", str(out)], timeout=120)
+
+
 def _drawtext_filters(events, series_name, tmp):
     font = _font()
     fp = f":fontfile={font}" if font else ""
@@ -335,7 +370,10 @@ def render(script, series, clips, out):
         start = 0.0 if gi == 0 else LEAD + bounds[grp[0]][0]
         end = total if gi == len(groups) - 1 else LEAD + bounds[grp[-1]][1]
         f = tmp / f"scene{gi}.mp4"
-        _scene_clip(clips[gi % len(clips)], max(end - start, 1.5), f)
+        if len(clips) < len(groups) and gi == len(groups) - 1:
+            _info_card(script["title"], max(end - start, 1.5), f)
+        else:
+            _scene_clip(clips[gi % len(clips)], max(end - start, 1.5), f)
         scene_files.append(f)
     lst = tmp / "scenes.txt"
     lst.write_text("\n".join(f"file '{p}'" for p in scene_files), encoding="utf-8")
@@ -344,13 +382,22 @@ def render(script, series, clips, out):
 
     filt = _drawtext_filters(events, series["name"], tmp)
     vf = ",".join(["fade=t=in:st=0:d=0.35"] + filt)
-    af = (f"adelay={int(LEAD * 1000)}|{int(LEAD * 1000)},loudnorm=I=-16:TP=-1.5:LRA=11,"
-          f"apad=whole_dur={total:.2f},afade=t=out:st={total - 0.5:.2f}:d=0.5")
-    _run(["ffmpeg", "-y", "-v", "error", "-i", str(joined), "-i", str(wav), "-filter_complex",
-          f"[0:v]{vf}[v];[1:a]{af}[a]", "-map", "[v]", "-map", "[a]", "-t", f"{total:.2f}",
+    track, music_credit = _music_track(total)
+    voice_af = f"adelay={int(LEAD * 1000)}|{int(LEAD * 1000)},apad=whole_dur={total:.2f}"
+    if track:
+        fc_a = (f"[1:a]{voice_af}[vo];[2:a]aloop=loop=-1:size=2e9,atrim=0:{total:.2f},volume=0.14,"
+                f"afade=t=in:st=0:d=1.2,afade=t=out:st={total - 1.5:.2f}:d=1.5[mu];"
+                f"[vo][mu]amix=inputs=2:duration=first:dropout_transition=0,loudnorm=I=-16:TP=-1.5:LRA=11,"
+                f"afade=t=out:st={total - 0.5:.2f}:d=0.5[a]")
+        extra_in = ["-i", str(track)]
+    else:
+        fc_a = f"[1:a]{voice_af},loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=out:st={total - 0.5:.2f}:d=0.5[a]"
+        extra_in = []
+    _run(["ffmpeg", "-y", "-v", "error", "-i", str(joined), "-i", str(wav), *extra_in, "-filter_complex",
+          f"[0:v]{vf}[v];{fc_a}", "-map", "[v]", "-map", "[a]", "-t", f"{total:.2f}",
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
           "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2", "-movflags", "+faststart", str(out)])
-    return f"brand_voice:{voice}"
+    return f"brand_voice:{voice}", music_credit
 
 
 # ------------------------------------------------------------------ kalite kontrol
@@ -471,7 +518,7 @@ def make_video(td, dry_report=None):
         work.mkdir(parents=True, exist_ok=True)
         files = [media.download(h["url"], work) for h in picked]
         out = work / "out.mp4"
-        asrc = render(script, series, files, out)
+        asrc, music_credit = render(script, series, files, out)
         problems = qc(out)
         if problems:
             why.append(f"qc failed for {subject}: {problems}")
@@ -482,7 +529,7 @@ def make_video(td, dry_report=None):
         _remember_subject(subject)
         _advance_series(idx)
         names = list(dict.fromkeys(f"{h['user']} on {h['source']}" for h in picked))
-        credit = "Footage: " + ", ".join(names[:2]) + " | Facts: Wikipedia"
+        credit = "Footage: " + ", ".join(names[:2]) + " | Facts: Wikipedia" + (f" | Music: {music_credit}" if music_credit else "")
         return {"path": out, "series": series, "subject": subject, "script": script, "score": score,
                 "credit": credit, "page": picked[0]["page"], "voice": asrc, "clips": picked, "wiki": src["url"]}
     return None

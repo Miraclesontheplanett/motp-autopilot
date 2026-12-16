@@ -75,6 +75,14 @@ def print_queue():
         rows = c.execute(
             "SELECT id, kind, scheduled_utc, attempts, error FROM posts WHERE status='scheduled' ORDER BY scheduled_utc"
         ).fetchall()
+    with db.connect() as c:
+        mix = c.execute(
+            "SELECT cd.kind AS k, p.kind AS pk, COUNT(*) n FROM posts p JOIN candidates cd ON cd.id=p.candidate_id "
+            "WHERE p.status IN ('posted','scheduled','dry') AND p.scheduled_utc>=datetime('now','-30 day') GROUP BY cd.kind, p.kind").fetchall()
+    orig = sum(m["n"] for m in mix if m["k"] == "ORIGINAL")
+    raw = sum(m["n"] for m in mix if m["k"] != "ORIGINAL")
+    raw_reels = sum(m["n"] for m in mix if m["k"] != "ORIGINAL" and m["pk"] == "REELS")
+    print(f"mix30d: original={orig} raw={raw} raw_reels={raw_reels}/{config.RAW_REELS_PER_30D}")
     print(f"queued: {len(rows)} -> " + ", ".join(
         f"#{r['id']} {r['kind']}@{r['scheduled_utc']} (try={r['attempts']}, err={r['error']})" for r in rows
     ))

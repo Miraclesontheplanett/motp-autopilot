@@ -104,11 +104,58 @@ def _pixabay(query, stem, skip):
     return out
 
 
+COMMONS_OK = ("cc0", "public domain", "pd", "cc by 1", "cc by 2", "cc by 3", "cc by 4", "cc-by-")
+UA = {"User-Agent": "MiraclesOnThePlanetBot/1.0 (educational wildlife page; contact via Instagram @Miraclesontheplanett)"}
+
+
+def _license_ok(name):
+    n = (name or "").lower().replace("_", " ")
+    if "sa" in n.split() or "-sa" in n or " sa " in n or n.endswith(" sa") or "nc" in n.split() or "nd" in n.split():
+        return False   # ShareAlike / NonCommercial / NoDerivs: kullanmiyoruz
+    return any(n.startswith(x) or x in n for x in COMMONS_OK)
+
+
+def _strip_html(t):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", t or "")).strip()
+
+
+def _commons(query, stem, skip):
+    """Wikimedia Commons video arama: yalnizca CC0 / kamu malı / CC BY (kredi ile)."""
+    try:
+        r = httpx.get("https://commons.wikimedia.org/w/api.php", headers=UA, timeout=25, params={
+            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 30,
+            "gsrsearch": f"{query} filetype:video", "prop": "imageinfo",
+            "iiprop": "url|size|mime|extmetadata"})
+        r.raise_for_status()
+    except Exception as e:
+        log.info("commons failed: %s", type(e).__name__)
+        return []
+    out = []
+    for pg in ((r.json().get("query") or {}).get("pages") or {}).values():
+        info = (pg.get("imageinfo") or [{}])[0]
+        meta = info.get("extmetadata") or {}
+        lic = (meta.get("LicenseShortName") or {}).get("value", "")
+        key = f"commons:{pg.get('pageid')}"
+        title = (pg.get("title") or "").lower()
+        if key in skip or not info.get("url") or not _license_ok(lic) or _noisy(title):
+            continue
+        if stem and stem not in title and stem not in _strip_html((meta.get("ImageDescription") or {}).get("value", "")).lower():
+            continue
+        if (info.get("size") or 0) > MAX_BYTES or (info.get("height") or 0) < 480:
+            continue
+        artist = _strip_html((meta.get("Artist") or {}).get("value", "")) or "Wikimedia Commons contributor"
+        out.append({"key": key, "url": info["url"], "user": f"{artist[:40]} ({lic})", "page": info.get("descriptionurl") or "",
+                    "source": "Wikimedia Commons", "vertical": (info.get("height") or 0) > (info.get("width") or 0)})
+    return out
+
+
 def find(query, subject, skip=()):
     """Konuyla eslesen bir klip dondurur (dikey olanlar once) ya da None."""
     stem = _stem(subject)
     blocked = set(skip) | _used()
     hits = _pexels(query, stem, blocked) + _pixabay(query, stem, blocked)
+    if not hits:
+        hits = _commons(subject, stem, blocked)   # son care: Wikimedia Commons
     if not hits:
         return None
     vertical = [h for h in hits if h["vertical"]]
