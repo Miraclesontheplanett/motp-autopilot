@@ -59,6 +59,7 @@ Return ONLY a JSON object: {"subject": str, "angle": str}
 
 SCRIPT_SYS = """You write the script for a 15-25 second vertical wildlife video for @Miraclesontheplanett (US + Europe audience, English).
 You get a series brief, the subject, and SOURCE TEXT from Wikipedia. Use ONLY facts stated in the source text. Never add numbers, records or claims that are not in it. If the source lacks a good fact, return {"skip": true}.
+Every sentence must be backed by the source: for each sentence give an "evidence" entry, an EXACT short quote (4-14 words) copied word for word from the source text that supports it. If you cannot find an exact quote for a statement, do not write that statement. Do not use outside knowledge, not even common knowledge.
 Style: a warm, curious nature-documentary host talking to a friend. Short, concrete sentences (6-14 words). No jargon, no filler, no hype words like "insane" or "mind-blowing", no emojis, no hashtags in sentences.
 Structure of "sentences" (4 to 5 sentences, 34-48 words in total):
 1. HOOK: a surprising or curious opening that makes people stay. It must be specific to this animal. Not "Did you know".
@@ -68,6 +69,7 @@ Return ONLY a JSON object:
 {"title": str,
  "hook_text": str (the hook as a short on-screen headline, max 42 characters),
  "sentences": [str, ...],
+ "evidence": [str, ...] (one exact source quote per sentence, same order),
  "scene_queries": [3 stock-video search phrases, each starting with the subject name; 1 = animal close-up, 2 = animal doing the behaviour described, 3 = habitat or wide shot],
  "caption_body": str (2 sentences for the post description that add a detail NOT spoken in the video; plain text),
  "question": str (one specific, easy-to-answer question for comments, tied to the animal),
@@ -144,9 +146,12 @@ def pick_subject(series):
     return subject, _plain(_sanitize((r or {}).get("angle") or ""))
 
 
-def write_script(series, subject, angle, source):
+def write_script(series, subject, angle, source, feedback=None):
     user = (f"Series: {series['name']}\nSeries brief: {series['brief']}\nSubject: {subject}\nAngle: {angle}\n\n"
             f"SOURCE TEXT (Wikipedia, {source['title']}):\n{source['text']}")
+    if feedback:
+        user += ("\n\nYour previous attempt was rejected for these reasons. Rewrite the script and remove or replace every "
+                 f"unsupported statement, using only exact source facts:\n{feedback}")
     s = ai.complete_json(SCRIPT_SYS, user)
     if isinstance(s, list):
         s = s[0] if s else {}
@@ -163,12 +168,27 @@ def write_script(series, subject, angle, source):
         "title": _plain(_sanitize(s.get("title") or subject.title())),
         "hook_text": _plain(_sanitize(s.get("hook_text") or sents[0]))[:42],
         "sentences": sents,
+        "evidence": [str(x) for x in (s.get("evidence") or [])],
         "scene_queries": scenes,
         "caption_body": _plain(_sanitize(s.get("caption_body") or "")),
         "question": _plain(_sanitize(s.get("question") or "")) or "What do you think?",
         "hashtags": s.get("hashtags") or [],
         "story_text": _plain(_sanitize(s.get("story_text") or ""))[:140],
     }
+
+
+def _norm(t):
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+
+def evidence_ok(script, source):
+    """Her cumle icin verilen alintinin kaynak metinde birebir bulunmasini ister (yapay zeka uydurmasin)."""
+    src = _norm(source["text"])
+    ev = [_norm(e) for e in script.get("evidence") or []]
+    if len(ev) < len(script["sentences"]):
+        return False, "evidence missing for some sentences"
+    bad = [e for e in ev[:len(script["sentences"])] if len(e.split()) < 3 or e not in src]
+    return (not bad), (f"{len(bad)} evidence quote(s) not found in source" if bad else "")
 
 
 def verify_script(script, source):
@@ -417,9 +437,23 @@ def make_video(td, dry_report=None):
             why.append(f"no usable script for {subject}")
             _remember_subject(subject)
             continue
-        ok, score, issues = verify_script(script, src)
+        ok, score, issues = False, 0.0, ""
+        for rewrite in range(2):   # ilk deneme + bir kez duzeltme
+            ev_ok, ev_msg = evidence_ok(script, src)
+            if ev_ok:
+                ok, score, issues = verify_script(script, src)
+                if ok:
+                    break
+                ev_msg = str(issues)
+            if rewrite == 0:
+                fixed = write_script(series, subject, angle, src, feedback=ev_msg[:400])
+                if not fixed:
+                    break
+                script = fixed
+            else:
+                issues = ev_msg
         if not ok:
-            why.append(f"verify failed for {subject}: {str(issues)[:120]}")
+            why.append(f"verify failed for {subject}: {str(issues)[:140]}")
             _remember_subject(subject)
             continue
         # Stok klipler: farkli 3 klip aranir, en az 2 farkli klip gerekir
@@ -478,6 +512,21 @@ def _store(v, url, asset, tag):
                    v["script"]["story_text"] or v["script"]["hook_text"]))
 
 
+def _preview_copy(v, tag):
+    """Uretilen videoyu preview/ klasorune de kopyalar (Actions'ta 'preview' olarak indirilebilir)."""
+    try:
+        pv = config.ROOT / "preview"
+        pv.mkdir(parents=True, exist_ok=True)
+        shutil.copy(v["path"], pv / f"{tag}.mp4")
+        s = v["script"]
+        (pv / f"{tag}.txt").write_text("\n".join([
+            f"seri: {v['series']['name']}", f"konu: {v['subject']}", f"ses: {v['voice']}", "",
+            *[f"- {x}" for x in s["sentences"]], "", f"aciklama: {_post_text(v)}", f"soru: {s['question']}",
+            f"kredi: {v['credit']}", f"kaynak: {v['wiki']}"]), encoding="utf-8")
+    except Exception as e:
+        log.info("preview copy failed: %s", type(e).__name__)
+
+
 def buffer_size():
     with db.connect() as c:
         return c.execute(
@@ -498,6 +547,7 @@ def replenish(max_new=2):
                 tag = f"orig-{db.now().strftime('%Y%m%d%H%M%S')}-{made}"
                 url, asset = upload_asset(v["path"], tag)
             _store(v, url, asset, tag)
+            _preview_copy(v, tag)
             made += 1
         except ai.AIUnavailable as e:
             reasons.append(f"AI unavailable: {e}")

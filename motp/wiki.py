@@ -8,7 +8,7 @@ import httpx
 log = logging.getLogger("wiki")
 API = "https://en.wikipedia.org/w/api.php"
 UA = {"User-Agent": "MiraclesOnThePlanetBot/1.0 (educational wildlife page; contact via Instagram @Miraclesontheplanett)"}
-MAX_CHARS = 2400
+MAX_CHARS = 6500
 
 
 def _clean(text):
@@ -26,7 +26,7 @@ def ground(subject):
         r = httpx.get(API, headers=UA, timeout=20, params={
             "action": "query", "format": "json", "redirects": 1, "generator": "search",
             "gsrsearch": subject, "gsrlimit": 1, "prop": "extracts|info",
-            "exintro": 1, "explaintext": 1, "inprop": "url", "exlimit": 1,
+            "explaintext": 1, "inprop": "url", "exlimit": 1,
         })
         r.raise_for_status()
         pages = (r.json().get("query") or {}).get("pages") or {}
